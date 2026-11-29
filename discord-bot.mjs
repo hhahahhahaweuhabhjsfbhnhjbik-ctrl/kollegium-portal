@@ -45,7 +45,7 @@ export function parseTechCommand(content) {
 }
 
 export function parseGiveawayCommand(content) {
-  const match = /^!giveway(?:\s+(on|off|reset))?$/i.exec(String(content || "").trim());
+  const match = /^!giveway(?:\s+(on|off|reset|done))?$/i.exec(String(content || "").trim());
   return match ? (match[1] || "help").toLowerCase() : null;
 }
 
@@ -436,7 +436,7 @@ export function startDiscordBot({
       if (giveawayAction) {
         if (giveawayAction === "help") {
           await message.reply({
-            content: "Команды конкурса: `!giveway on` — включить начисление, `!giveway off` — поставить на паузу, `!giveway reset` — сбросить очки.",
+            content: "Команды конкурса: `!giveway on` — включить начисление, `!giveway off` — поставить на паузу, `!giveway reset` — сбросить очки, `!giveway done` — закрыть премии и показать победителей.",
             allowedMentions: { parse: [], repliedUser: false }
           });
           return;

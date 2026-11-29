@@ -1039,11 +1039,28 @@ function createDatabase(dbPath) {
       ON giveaway_lawsuit_point_entries(campaign_epoch, week_start, user_id);
     CREATE TABLE IF NOT EXISTS giveaway_events (
       id INTEGER PRIMARY KEY,
-      action TEXT NOT NULL CHECK (action IN ('on','off','reset')),
+      action TEXT NOT NULL CHECK (action IN ('on','off','reset','done')),
       actor_discord_id TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
   `);
+  const giveawayEventsSchema = db.prepare(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'giveaway_events'"
+  ).get();
+  if (giveawayEventsSchema?.sql && !giveawayEventsSchema.sql.includes("'done'")) {
+    db.exec(`
+      CREATE TABLE giveaway_events_done_migration (
+        id INTEGER PRIMARY KEY,
+        action TEXT NOT NULL CHECK (action IN ('on','off','reset','done')),
+        actor_discord_id TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO giveaway_events_done_migration (id, action, actor_discord_id, created_at)
+        SELECT id, action, actor_discord_id, created_at FROM giveaway_events;
+      DROP TABLE giveaway_events;
+      ALTER TABLE giveaway_events_done_migration RENAME TO giveaway_events;
+    `);
+  }
   db.prepare("INSERT OR IGNORE INTO giveaway_state (id) VALUES (1)").run();
   const userColumns = db.prepare("PRAGMA table_info(users)").all();
   if (!userColumns.some((item) => item.name === "full_gka_access")) {
@@ -1801,13 +1818,17 @@ function getGiveawayWeekWindow(now = new Date()) {
 }
 
 export function applyGiveawayCommand(db, action, discordUserId) {
-  if (!["on", "off", "reset"].includes(action)) throw new Error("Команда конкурса не распознана.");
+  if (!["on", "off", "reset", "done"].includes(action)) throw new Error("Команда конкурса не распознана.");
   const actorId = String(discordUserId || "");
   if (!/^\d{15,22}$/.test(actorId)) throw new Error("Discord вернул некорректный ID пользователя.");
+  const finalStandings = action === "done" ? getGiveawayLeaderboard(db).standings.slice(0, 5) : null;
   db.exec("BEGIN IMMEDIATE");
   try {
     const state = db.prepare("SELECT enabled, campaign_epoch FROM giveaway_state WHERE id = 1").get();
-    if (action === "reset") {
+    if (action === "done") {
+      db.prepare(`UPDATE giveaway_state SET enabled = 0, updated_by_discord_id = ?,
+        updated_at = CURRENT_TIMESTAMP WHERE id = 1`).run(actorId);
+    } else if (action === "reset") {
       db.prepare(`UPDATE giveaway_state SET campaign_epoch = campaign_epoch + 1,
         updated_by_discord_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1`).run(actorId);
     } else {
@@ -1822,6 +1843,26 @@ export function applyGiveawayCommand(db, action, discordUserId) {
     db.prepare("INSERT INTO giveaway_events (action, actor_discord_id) VALUES (?, ?)")
       .run(action, actorId);
     db.exec("COMMIT");
+    if (action === "done") {
+      const prizes = [300000, 200000, 150000, 150000, 100000];
+      const prizeText = (prize) => String(prize).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+      const lines = prizes.map((prize, index) => {
+        const item = finalStandings[index];
+        if (item) {
+          return `${index + 1}. ${item.displayName} (#${item.userId}) — ${item.points} баллов — ${prizeText(prize)} $`;
+        }
+        return `${index + 1}. Место не занято — ${prizeText(prize)} $`;
+      });
+      return [
+        "Конкурс премий закрыт.",
+        "",
+        "Итоги:",
+        ...lines,
+        "",
+        "Премии: 1-е место — 300 000 $, 2-е место — 200 000 $, 3-е место — 150 000 $, 4-е место — 150 000 $, 5-е место — 100 000 $.",
+        "Следующий конкурс премий стартует с новой недели — 30 числа в 08:00."
+      ].join("\n");
+    }
     if (action === "reset") {
       const enabled = Number(state.enabled) === 1;
       return `Баллы конкурса сброшены.${enabled ? " Начисление продолжится." : " Конкурс остаётся выключенным."}`;

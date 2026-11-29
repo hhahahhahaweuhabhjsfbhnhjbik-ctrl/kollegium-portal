@@ -454,6 +454,7 @@ test("Discord giveaway commands parse only supported actions", () => {
   assert.equal(parseGiveawayCommand("!giveway on"), "on");
   assert.equal(parseGiveawayCommand("!GIVEWAY OFF"), "off");
   assert.equal(parseGiveawayCommand("!giveway reset"), "reset");
+  assert.equal(parseGiveawayCommand("!giveway done"), "done");
   assert.equal(parseGiveawayCommand("!giveway"), "help");
   assert.equal(parseGiveawayCommand("!giveway wipe"), null);
   assert.equal(parseGiveawayCommand("!giveway on now"), null);
@@ -3460,6 +3461,15 @@ test("monthly reports are role-protected and sync only portal aggregates to Goog
       points: 3,
       awarded_by_discord_id: "12345678901234567"
     });
+    const doneResult = applyGiveawayCommand(db, "done", "12345678901234567");
+    assert.match(doneResult, /Конкурс премий закрыт/);
+    assert.match(doneResult, /Адвокат \(#\d+\) — 9 баллов — 300 000 \$/);
+    assert.match(doneResult, /300 000/,);
+    assert.match(doneResult, /200 000/,);
+    assert.match(doneResult, /150 000/,);
+    assert.match(doneResult, /100 000/,);
+    assert.match(doneResult, /30 числа в 08:00/);
+    assert.equal((await lawyer("/api/giveaway")).data.enabled, false);
     assert.throws(() => awardGiveawayPoints(db, lawyerId, 0, "12345678901234567"), /положительным целым числом/);
     assert.throws(() => awardGiveawayPoints(db, 999999, 1, "12345678901234567"), /не найден/);
     applyGiveawayCommand(db, "on", "12345678901234567");
