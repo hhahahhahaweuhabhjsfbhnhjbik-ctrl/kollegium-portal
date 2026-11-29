@@ -4,7 +4,7 @@ const stylesheetAssets = ["base.css", "theme.css", "awards.css"];
 const loadingStatus = document.getElementById("session-loading");
 
 async function fetchAssetPart(url, assetName) {
-  const response = await fetch(url, { cache: "no-store" });
+  const response = await fetch(url);
   if (!response.ok) throw new Error(`Загрузка части ${assetName} завершилась с HTTP ${response.status}.`);
   const partCount = Number(response.headers.get("x-asset-part-count"));
   const totalLength = Number(response.headers.get("x-asset-total-length"));

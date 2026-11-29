@@ -565,20 +565,17 @@ async function enterSession(session) {
   $("#pending-screen").classList.add("hidden");
   $("#app-shell").classList.remove("hidden");
   applyRoleVisibility();
-  if (Object.hasOwn(promotionPracticeRanks, currentUser.role)) {
-    try {
-      await loadCareerPath({ showIntro: false });
-    } catch (error) {
-      notify(`Не удалось загрузить прогресс карьерного пути: ${error.message}`);
-    }
-  }
   const requestedView = viewsByPath.get(window.location.pathname) || "dashboard";
-  await navigate(viewIsAllowed(requestedView) ? requestedView : "dashboard");
-  try {
-    await loadNotifications();
-  } catch (error) {
+  const targetView = viewIsAllowed(requestedView) ? requestedView : "dashboard";
+  const careerPathTask = Object.hasOwn(promotionPracticeRanks, currentUser.role) && targetView !== "career"
+    ? loadCareerPath({ showIntro: false }).catch((error) => {
+      notify(`Не удалось загрузить прогресс карьерного пути: ${error.message}`);
+    })
+    : Promise.resolve();
+  const notificationsTask = loadNotifications().catch((error) => {
     notify(`Не удалось загрузить уведомления: ${error.message}`);
-  }
+  });
+  await Promise.all([navigate(targetView), careerPathTask, notificationsTask]);
   const discordResult = new URLSearchParams(window.location.search).get("discord");
   if (discordResult) {
     window.history.replaceState(null, "", window.location.pathname);
@@ -977,11 +974,15 @@ async function openCareerPathAi() {
 }
 
 async function loadDashboard() {
-  const [profileData, applicationData, lawsuitData, analyticsData] = await Promise.all([
+  const [profileData, applicationData, lawsuitData, analyticsData, attorneyResult] = await Promise.all([
     api("/api/profile"),
     api("/api/applications"),
     canUseDocuments() ? api("/api/lawsuits") : Promise.resolve({ lawsuits: [] }),
-    isManager() ? api("/api/analytics?period=7") : Promise.resolve(null)
+    isManager() ? api("/api/analytics?period=7") : Promise.resolve(null),
+    api("/api/attorneys?period=week").then(
+      (data) => ({ status: "fulfilled", data }),
+      (error) => ({ status: "rejected", error })
+    )
   ]);
   const profile = profileData.profile;
   const openApplications = applicationData.applications.filter((item) =>
@@ -1009,11 +1010,11 @@ async function loadDashboard() {
     $("#kpiActivityNote").textContent = "По вашему профилю";
     $("#kpiCalls").textContent = String(profile.approved_call_count || 0);
   }
-  try {
-    const attorneyData = await api("/api/attorneys?period=week");
-    $("#kpiStaff").textContent = String((attorneyData.attorneys || []).length);
-    renderDashboardAttorneys(attorneyData.attorneys || []);
-  } catch (error) {
+  if (attorneyResult.status === "fulfilled") {
+    $("#kpiStaff").textContent = String((attorneyResult.data.attorneys || []).length);
+    renderDashboardAttorneys(attorneyResult.data.attorneys || []);
+  } else {
+    const error = attorneyResult.error;
     $("#kpiStaff").textContent = "—";
     $("#dashboard-attorneys").innerHTML =
       `<p class="text-muted">Не удалось загрузить рейтинг адвокатов: ${escapeHtml(error.message)}</p>`;

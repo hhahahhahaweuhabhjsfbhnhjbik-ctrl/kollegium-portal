@@ -3636,7 +3636,7 @@ export function createPortalServer(options = {}) {
 
       if (pathname.startsWith("/api/")) {
         if (pathname === "/api/frontend/loader" && req.method === "GET") {
-          const loader = await readFile(path.join(root, "web", "js", "loader.js"));
+          const loader = await readCachedFrontendAsset(path.join(root, "web", "js", "loader.js"));
           res.writeHead(200, {
             "content-type": "text/javascript; charset=utf-8",
             "content-length": loader.length,
@@ -3652,7 +3652,7 @@ export function createPortalServer(options = {}) {
           if (!/^(0|[1-9]\d*)$/.test(partValue || "")) {
             throw new HttpError(400, "Некорректный номер части приложения.");
           }
-          const appSource = await readFile(path.join(root, "web", "js", "app.js"));
+          const appSource = await readCachedFrontendAsset(path.join(root, "web", "js", "app.js"));
           const partIndex = Number(partValue);
           const partCount = Math.ceil(appSource.length / frontendAssetPartSize);
           if (!Number.isSafeInteger(partIndex) || partIndex >= partCount) {
@@ -3675,7 +3675,7 @@ export function createPortalServer(options = {}) {
         const frontendModuleMatch = pathname.match(/^\/api\/frontend\/module\/(core\/dom|data\/config|data\/rp-practice|data\/rp-interviews|data\/rp-interviews-extra)\.js$/);
         if (frontendModuleMatch && req.method === "GET") {
           const modulePath = path.join(root, "web", "js", `${frontendModuleMatch[1]}.js`);
-          const moduleSource = await readFile(modulePath);
+          const moduleSource = await readCachedFrontendAsset(modulePath);
           res.writeHead(200, {
             "content-type": "text/javascript; charset=utf-8",
             "content-length": moduleSource.length,
@@ -8655,6 +8655,19 @@ const chunkableFrontendAssets = new Set([
   "css/theme.css",
   "css/awards.css"
 ]);
+const frontendAssetCache = new Map();
+
+function readCachedFrontendAsset(filePath) {
+  let asset = frontendAssetCache.get(filePath);
+  if (!asset) {
+    asset = readFile(filePath).catch((error) => {
+      frontendAssetCache.delete(filePath);
+      throw error;
+    });
+    frontendAssetCache.set(filePath, asset);
+  }
+  return asset;
+}
 
 const webhookChannelLabels = {
   applications: "Заявки и приём в Коллегию",
@@ -8693,7 +8706,9 @@ async function serveFrontendAsset(res, pathname, {
   if (!type) return false;
   let body;
   try {
-    body = await readFile(filePath);
+    body = chunkableFrontendAssets.has(relative)
+      ? await readCachedFrontendAsset(filePath)
+      : await readFile(filePath);
   } catch {
     return false;
   }
