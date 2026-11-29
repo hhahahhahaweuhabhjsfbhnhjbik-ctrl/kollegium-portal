@@ -176,7 +176,7 @@
 .giveaway-leaderboard-heading h3 { margin: 8px 0 3px; font-size: 18px; }
 .giveaway-leaderboard-heading p { font-size: 11px; }
 .giveaway-ranking { display: grid; gap: 8px; }
-.giveaway-ranking-row { display: grid; grid-template-columns: 38px minmax(140px, 1fr) repeat(3, minmax(85px, .42fr)) minmax(82px, .38fr); align-items: center; gap: 12px; padding: 11px 14px; border: 1px solid var(--border-subtle); border-radius: 12px; background: linear-gradient(100deg, rgba(24, 34, 55, .72), rgba(13, 19, 32, .82)); }
+.giveaway-ranking-row { display: grid; grid-template-columns: 38px minmax(140px, 1fr) repeat(3, minmax(85px, .42fr)) minmax(105px, .48fr) minmax(82px, .38fr); align-items: center; gap: 12px; padding: 11px 14px; border: 1px solid var(--border-subtle); border-radius: 12px; background: linear-gradient(100deg, rgba(24, 34, 55, .72), rgba(13, 19, 32, .82)); }
 .giveaway-ranking-row.is-leader { border-color: rgba(244, 183, 64, .38); background: linear-gradient(100deg, rgba(75, 58, 25, .38), rgba(13, 19, 32, .9)); box-shadow: inset 3px 0 #f4b740; }
 .giveaway-rank { display: grid; width: 30px; height: 30px; place-items: center; border: 1px solid var(--border-subtle); border-radius: 9px; color: #aab6c8; background: rgba(148, 163, 184, .07); font-size: 11px; font-weight: 850; }
 .is-leader .giveaway-rank { border-color: rgba(244, 183, 64, .4); color: #ffd575; background: rgba(244, 183, 64, .13); }
@@ -185,6 +185,9 @@
 .giveaway-ranking-person small { color: var(--text-muted); font-size: 10px; }
 .giveaway-ranking-metric { display: grid; gap: 2px; color: var(--text-secondary); font-size: 11px; }
 .giveaway-ranking-metric small { color: var(--text-muted); font-size: 9px; }
+.giveaway-ranking-prize { display: grid; justify-items: end; gap: 2px; text-align: right; }
+.giveaway-ranking-prize strong { color: #ffd575; font-size: 13px; font-variant-numeric: tabular-nums; }
+.giveaway-ranking-prize small { color: var(--text-muted); font-size: 9px; }
 .giveaway-ranking-score { justify-self: end; color: #ffd575; font-size: 17px; font-variant-numeric: tabular-nums; font-weight: 850; }
 .giveaway-admin-note { padding: 12px 14px; border: 1px solid rgba(148, 163, 184, .12); border-radius: 11px; color: var(--text-muted); background: rgba(9, 13, 23, .55); font-size: 10px; line-height: 1.6; }
 .giveaway-admin-note code { color: #e8cf91; font: 600 10px ui-monospace, SFMono-Regular, Consolas, monospace; }
@@ -199,6 +202,7 @@
   .giveaway-rules { grid-template-columns: 1fr; }
   .giveaway-ranking-row { grid-template-columns: 32px minmax(0, 1fr) auto; gap: 9px; }
   .giveaway-ranking-metric { grid-column: 2; }
+  .giveaway-ranking-prize { grid-column: 2; justify-items: start; text-align: left; }
   .giveaway-ranking-score { grid-column: 3; grid-row: 1 / span 4; }
   .giveaway-leaderboard-heading { align-items: flex-start; }
 }

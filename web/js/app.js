@@ -3594,8 +3594,16 @@ async function loadGiveaway() {
   $("#giveaway-total-points").textContent = Number(data.totalPoints || 0).toLocaleString("ru-RU");
   $("#giveaway-participants").textContent = Number(data.participantCount || 0).toLocaleString("ru-RU");
   const standings = data.standings || [];
-  $("#giveaway-ranking").innerHTML = standings.length ? standings.map((member) =>
-    `<article class="giveaway-ranking-row${member.rank === 1 ? " is-leader" : ""}">
+  const firstPrize = Number(data.prize || 300000);
+  const prizeForRank = (rank) => rank === 1 ? firstPrize
+    : rank === 2 ? 200000
+      : rank === 3 || rank === 4 ? 150000
+        : rank === 5 ? 100000
+          : 0;
+  $("#giveaway-ranking").innerHTML = standings.length ? standings.map((member) => {
+    const rank = Number(member.rank);
+    const prize = prizeForRank(rank);
+    return `<article class="giveaway-ranking-row${rank === 1 ? " is-leader" : ""}">
       <span class="giveaway-rank">${Number(member.rank)}</span>
       <span class="giveaway-ranking-person">
         <strong>${escapeHtml(member.displayName)}</strong>
@@ -3613,9 +3621,10 @@ async function loadGiveaway() {
         <span>${Number(member.lawsuits)} иск.</span>
         <small>по 5 баллов</small>
       </span>
+      ${rank <= 5 ? `<span class="giveaway-ranking-prize"><strong>${prize.toLocaleString("ru-RU")} $</strong><small>премия места</small></span>` : ""}
       <strong class="giveaway-ranking-score">${Number(member.points)} б.</strong>
-    </article>`
-  ).join("") : emptyState("На этой неделе пока нет одобренных отчётов и засчитанных исков.");
+    </article>`;
+  }).join("") : emptyState("На этой неделе пока нет одобренных отчётов и засчитанных исков.");
 }
 
 async function updateMemberRole(button) {
