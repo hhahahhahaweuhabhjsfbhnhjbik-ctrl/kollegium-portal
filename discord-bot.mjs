@@ -45,8 +45,12 @@ export function parseTechCommand(content) {
 }
 
 export function parseGiveawayCommand(content) {
-  const match = /^!giveway(?:\s+(on|off|reset|done))?$/i.exec(String(content || "").trim());
-  return match ? (match[1] || "help").toLowerCase() : null;
+  const match = /^!giveway(?:\s+(on|stop|off|reset|done)(?:\s+([0-9]+(?:\.[0-9]+)+))?)?$/i.exec(String(content || "").trim());
+  if (!match) return null;
+  const action = (match[1] || "help").toLowerCase();
+  return match[2]
+    ? { action: action === "off" ? "stop" : action, prize: Number(match[2].replaceAll(".", "")) }
+    : (action === "off" ? "stop" : action);
 }
 
 export function parsePointCommand(content) {
@@ -436,13 +440,20 @@ export function startDiscordBot({
       if (giveawayAction) {
         if (giveawayAction === "help") {
           await message.reply({
-            content: "Команды конкурса: `!giveway on` — включить начисление, `!giveway off` — поставить на паузу, `!giveway reset` — сбросить очки, `!giveway done` — закрыть премии и показать победителей.",
+            content: "Команды конкурса: `!giveway on 300.000` — начать неделю с призом, `!giveway stop` — остановить начисление баллов, `!giveway done` — закрыть неделю и показать места 1–5.",
             allowedMentions: { parse: [], repliedUser: false }
           });
           return;
         }
         if (!onGiveawayCommand) throw new Error("Управление конкурсом не настроено.");
-        const response = await onGiveawayCommand(giveawayAction, message.author.id);
+        const giveawayRequest = typeof giveawayAction === "string"
+          ? { action: giveawayAction }
+          : giveawayAction;
+        const response = await onGiveawayCommand(
+          giveawayRequest.action,
+          message.author.id,
+          giveawayRequest.prize
+        );
         await message.reply({
           content: String(response).slice(0, 1900),
           allowedMentions: { parse: [], repliedUser: false }

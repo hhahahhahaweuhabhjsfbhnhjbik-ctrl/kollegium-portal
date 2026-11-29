@@ -3584,9 +3584,12 @@ function renderAuditMembers() {
 
 async function loadGiveaway() {
   const data = await api("/api/giveaway");
-  $("#giveaway-status").textContent = data.enabled ? "Конкурс идёт" : "Начисление на паузе";
+  $("#giveaway-status").textContent = data.finished
+    ? "Неделя завершена — итоги"
+    : data.enabled ? "Конкурс идёт" : "Начисление остановлено";
   $("#giveaway-status").classList.toggle("is-active", data.enabled);
   $("#giveaway-status").classList.toggle("is-paused", !data.enabled);
+  $("#giveaway-prize").textContent = `${Number(data.prize || 300000).toLocaleString("ru-RU")} $`;
   $("#giveaway-period").textContent = `${displayDate(data.weekStart)} — ${displayDate(data.weekEnd)}`;
   $("#giveaway-total-points").textContent = Number(data.totalPoints || 0).toLocaleString("ru-RU");
   $("#giveaway-participants").textContent = Number(data.participantCount || 0).toLocaleString("ru-RU");

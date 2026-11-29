@@ -452,7 +452,10 @@ test("Discord tech commands accept only explicit actions and are admin-only", ()
 
 test("Discord giveaway commands parse only supported actions", () => {
   assert.equal(parseGiveawayCommand("!giveway on"), "on");
-  assert.equal(parseGiveawayCommand("!GIVEWAY OFF"), "off");
+  assert.deepEqual(parseGiveawayCommand("!giveway on 300.000"), { action: "on", prize: 300000 });
+  assert.deepEqual(parseGiveawayCommand("!giveway on 1.250.000"), { action: "on", prize: 1250000 });
+  assert.equal(parseGiveawayCommand("!GIVEWAY STOP"), "stop");
+  assert.equal(parseGiveawayCommand("!giveway off"), "stop");
   assert.equal(parseGiveawayCommand("!giveway reset"), "reset");
   assert.equal(parseGiveawayCommand("!giveway done"), "done");
   assert.equal(parseGiveawayCommand("!giveway"), "help");
