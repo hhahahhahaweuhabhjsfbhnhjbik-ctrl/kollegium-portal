@@ -1002,6 +1002,7 @@ function renderTraineeLearningPath(data, requestedStage = null) {
     : data.currentStage;
   const completed = traineePathSteps.filter((_, index) =>
     traineeStepComplete(index + 1, traineePathState)).length;
+  const totalStages = traineePathSteps.length;
   const root = $("#trainee-path-view");
   $("#career-path-legacy").classList.add("hidden");
   root.classList.remove("hidden");
@@ -1011,8 +1012,8 @@ function renderTraineeLearningPath(data, requestedStage = null) {
     </nav>
     <section class="trainee-stage-panel">
       <div class="trainee-overall-progress">
-        <div><strong>Ваш маршрут</strong><span>${completed} из 5 этапов</span></div>
-        <div class="trainee-overall-track"><span style="width:${completed * 20}%"></span></div>
+        <div><strong>Ваш маршрут</strong><span>${completed} из ${totalStages} этапов</span></div>
+        <div class="trainee-overall-track"><span style="width:${completed / totalStages * 100}%"></span></div>
       </div>
       <div id="trainee-stage-content">${traineeStageContent(traineePathStage, traineePathState)}</div>
     </section>
@@ -1041,8 +1042,9 @@ async function saveTraineeRequiredProfile() {
     }
   });
   currentUser.memberProfileComplete = Boolean(result.memberProfileComplete);
-  notify("Данные профиля сохранены. Открыто обучение.");
+  updateActivityReportProfileGate(currentUser.memberProfileComplete);
   await loadTraineePath();
+  notify("Данные профиля сохранены. Открыт следующий этап — видео-лекция.");
 }
 
 function traineeReviewCardMarkup(item) {
@@ -4121,10 +4123,11 @@ async function saveMemberProfile() {
   };
   const result = await api("/api/profile", { method: "PATCH", body: { memberProfile } });
   const complete = Boolean(result.memberProfileComplete);
+  currentUser.memberProfileComplete = complete;
   memberProfileComplete = complete;
   $("#member-profile-notice").classList.toggle("hidden", complete);
   $("#member-profile-status").textContent = complete
-    ? "Данные профиля сохранены. Теперь можно отправлять отчёты."
+    ? "Данные профиля сохранены. Обязательные сведения заполнены."
     : "Для обучения и отчётов заполните имя персонажа, паспорт, телефон и ссылку на форум. Почта Discord необязательна.";
   updateActivityReportProfileGate(complete);
   notify("Данные профиля сохранены. Их можно изменить в любой момент.");

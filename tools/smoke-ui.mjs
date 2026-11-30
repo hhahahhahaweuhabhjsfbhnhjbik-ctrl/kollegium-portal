@@ -1252,8 +1252,28 @@ const traineePathExample = {
 window.renderTraineeLearningPath(traineePathExample);
 check(document.querySelectorAll(".trainee-step:not(:disabled)").length === 1 &&
   document.querySelector("#trainee-profile-form") &&
-  !document.querySelector("#trainee-video"),
+  !document.querySelector("#trainee-video") &&
+  document.querySelector(".trainee-overall-progress").textContent.includes("0 из 6 этапов"),
 "Стажёр должен сначала заполнить профиль, и только после этого открывается видео.");
+const initialTraineePathResponse = responses["/api/trainee-path"];
+responses["/api/trainee-path"] = {
+  ...initialTraineePathResponse,
+  currentStage: 2,
+  memberProfileComplete: true,
+  memberProfile: traineePathExample.memberProfile
+};
+document.querySelector("#trainee-profile-name").value = "Стажёр Тестовый";
+document.querySelector("#trainee-profile-passport").value = "TEST-123";
+document.querySelector("#trainee-profile-phone").value = "+1 (555) 123-4567";
+document.querySelector("#trainee-profile-forum-url").value =
+  "https://forum.gta5rp.com/members/trainee.123/";
+window.updateActivityReportProfileGate(false);
+await window.saveTraineeRequiredProfile();
+check(document.querySelector("#profile-required-badge").classList.contains("hidden") &&
+  document.querySelector("#trainee-stage-content").textContent.includes("Видео-лекция") &&
+  document.querySelector("#toast").textContent.includes("Открыт следующий этап"),
+"После сохранения данных снимается индикатор профиля и отображается верное сообщение о переходе к видео.");
+responses["/api/trainee-path"] = initialTraineePathResponse;
 const traineeProfileCompleteExample = {
   ...traineePathExample,
   memberProfileComplete: true,
@@ -1273,6 +1293,13 @@ window.renderTraineeLearningPath({
   videoPositionSeconds: 0,
   videoEligibleToComplete: false
 });
+const traineeProgressLabel = document.querySelector(".trainee-overall-progress").textContent;
+const traineeProgressWidth = Number.parseFloat(
+  document.querySelector(".trainee-overall-track > span").style.width
+);
+check(traineeProgressLabel.includes("1 из 6 этапов") &&
+  Math.abs(traineeProgressWidth - 100 / 6) < 0.01,
+"Прогресс маршрута должен учитывать все шесть этапов.");
 check(!document.querySelector("#trainee-video")?.hasAttribute("controls") &&
   document.querySelector('[data-action="rewind-trainee-video"]') &&
   document.querySelector('[data-action="toggle-trainee-mute"]') &&
