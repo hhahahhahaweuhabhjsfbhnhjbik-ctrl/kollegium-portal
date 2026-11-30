@@ -836,6 +836,26 @@ check(approveButton?.textContent.trim() === "Одобрить" && approveButton.
 check(document.querySelectorAll("#audit-drawer .audit-criterion-button").length === 20 &&
   document.querySelector("#audit-drawer .audit-criterion-button.is-selected")?.textContent === "3",
 "Панель кадрового аудита должна давать руководству четыре шкалы корректировки критериев 1–5.");
+await window.closeAuditDrawer();
+Object.assign(responses["/api/personnel-audits"].members[0], {
+  status: "active",
+  member_version: 1,
+  audit_id: null,
+  audit_status: null,
+  audit_version: null,
+  audit_comment: "",
+  criteria: {}
+});
+await window.loadAudit();
+document.querySelector("#auditTableBody [data-audit-open]")?.dispatchEvent(
+  new window.MouseEvent("click", { bubbles: true })
+);
+check(document.querySelectorAll("#audit-drawer .audit-decision-button").length === 5 &&
+  document.querySelectorAll("#audit-drawer .audit-criterion-button").length === 20 &&
+  document.querySelector('#audit-drawer [data-action="save-personnel-audit"]') &&
+  document.querySelector('#audit-drawer [data-action="approve-personnel-audit"]') &&
+  !document.querySelector("#audit-drawer").textContent.includes("Сначала запустите автоаудит"),
+"Решение и четыре критерия должны редактироваться сразу, даже до общего автоаудита недели.");
 
 check(document.querySelector("#awardsGrid .award-card")?.textContent.includes("Мастер допроса"), "Награда из профиля не отображается.");
 check(document.querySelector("#discord-dm-toggle")?.textContent.trim() === "Выключить уведомления" &&

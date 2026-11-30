@@ -8291,7 +8291,7 @@ ${examples}
               return {
                 ...member,
                 score,
-                recommendation: member.audit_status === "approved"
+                recommendation: member.audit_id
                   ? member.saved_recommendation
                   : recommendation,
                 criteria: parseStoredJson(member.criteria_json || "{}", "критерии кадрового аудита")
@@ -8309,6 +8309,89 @@ ${examples}
               LEFT JOIN users target ON target.id = e.target_user_id
               ORDER BY e.id DESC LIMIT 100`).all()
           });
+        }
+
+        const personnelAuditDraftRoute = pathname.match(/^\/api\/personnel-audits\/members\/(\d+)$/);
+        if (personnelAuditDraftRoute && req.method === "POST") {
+          if (!managementRoles.includes(user.role)) {
+            throw new HttpError(403, "Создавать кадровое решение может только руководство.");
+          }
+          const body = requireObject(await readJson(req));
+          const targetUserId = Number(personnelAuditDraftRoute[1]);
+          const weekStart = personnelAuditWeekStart();
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            const target = db.prepare(`SELECT id, role, status, version,
+                (SELECT COUNT(*) FROM documents d WHERE d.user_id = users.id
+                  AND d.forum_status = 'approved' AND d.created_at >= ?) AS documents,
+                (SELECT COUNT(*) FROM lawsuits l WHERE l.user_id = users.id
+                  AND l.status != 'rejected' AND l.created_at >= ?) AS lawsuits,
+                (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = users.id
+                  AND ar.report_type = 'call' AND ar.status = 'approved' AND ar.occurred_at >= ?) AS calls,
+                (SELECT COUNT(*) FROM reprimands r WHERE r.user_id = users.id
+                  AND r.revoked_at IS NULL AND r.created_at >= ?) AS reprimands
+              FROM users WHERE id = ? AND role != ?`)
+              .get(weekStart, weekStart, weekStart, weekStart, targetUserId, citizenRole);
+            if (!target) throw new HttpError(404, "Сотрудник не найден.");
+            if (Number(target.id) === Number(user.id)) {
+              throw new HttpError(409, "Нельзя применять кадровое решение к самому себе.");
+            }
+            if (!canManagePersonnelTarget(user, target.role)) {
+              throw new HttpError(403, "Нельзя создавать решение для сотрудника выше вашей должности.");
+            }
+            if (target.status !== "active") {
+              throw new HttpError(409, "Создать кадровое решение можно только для активного сотрудника.");
+            }
+            const expectedMemberVersion = Number(body.expectedMemberVersion);
+            if (!Number.isSafeInteger(expectedMemberVersion) || expectedMemberVersion < 1) {
+              throw new HttpError(400, "Для создания решения нужна актуальная версия сотрудника.");
+            }
+            if (Number(target.version) !== expectedMemberVersion) {
+              throw new HttpError(409, "Данные сотрудника изменились. Обновите список и повторите действие.");
+            }
+            const decision = String(body.decision || "");
+            if (!personnelAuditRecommendations.some((item) => item.decision === decision)) {
+              throw new HttpError(400, "Выберите допустимое кадровое решение.");
+            }
+            if (["ГКА", "ЗГКА"].includes(target.role) &&
+                ["Предупреждение", "Выговор", "Уволить"].includes(decision)) {
+              throw new HttpError(403, "К руководству нельзя применять дисциплинарные решения.");
+            }
+            const comment = String(body.comment || "").trim();
+            if (comment.length > 1000) throw new HttpError(400, "Комментарий не должен превышать 1000 символов.");
+            const criteria = body.criteria;
+            const criterionNames = ["discipline", "activity", "documents", "rpQuality"];
+            if (!criteria || typeof criteria !== "object" || Array.isArray(criteria) ||
+                criterionNames.some((name) => !Number.isInteger(criteria[name]) ||
+                  criteria[name] < 1 || criteria[name] > 5)) {
+              throw new HttpError(400, "Оцените все четыре критерия по шкале от 1 до 5.");
+            }
+            const { score } = personnelAuditScoreForRole(target.role, target);
+            const existing = db.prepare("SELECT id FROM personnel_audits WHERE user_id = ? AND week_start = ?")
+              .get(target.id, weekStart);
+            if (existing) {
+              throw new HttpError(409, "Аудит за эту неделю уже создан. Обновите список и повторите действие.");
+            }
+            const inserted = db.prepare(`INSERT INTO personnel_audits
+              (user_id, week_start, score, recommendation, comment, criteria_json, created_by)
+              VALUES (?, ?, ?, ?, ?, ?, ?)`)
+              .run(target.id, weekStart, score, decision, comment, JSON.stringify(criteria), user.id);
+            const auditId = Number(inserted.lastInsertRowid);
+            recordPersonnelAuditEvent(db, {
+              auditId,
+              actorId: user.id,
+              targetUserId: target.id,
+              eventType: "decision_created",
+              decision,
+              score,
+              comment
+            });
+            db.exec("COMMIT");
+            return sendJson(res, 201, { id: auditId, version: 1, score });
+          } catch (error) {
+            db.exec("ROLLBACK");
+            throw error;
+          }
         }
 
         if (pathname === "/api/personnel-audits/auto" && req.method === "POST") {
@@ -8335,7 +8418,12 @@ ${examples}
               comment = '', criteria_json = '{}', created_by = excluded.created_by,
               reviewed_by = NULL, reviewed_at = NULL, status = 'pending',
               version = personnel_audits.version + 1, updated_at = CURRENT_TIMESTAMP
-            WHERE personnel_audits.status != 'approved'`);
+            WHERE personnel_audits.status != 'approved'
+              AND NOT EXISTS (
+                SELECT 1 FROM personnel_audit_events e
+                WHERE e.audit_id = personnel_audits.id
+                  AND e.event_type IN ('decision_created', 'decision_edited')
+              )`);
           let processed = 0;
           db.exec("BEGIN IMMEDIATE");
           try {

@@ -4277,6 +4277,7 @@ function renderAuditMembers() {
 function renderAuditEvents() {
   const eventLabels = {
     auto_audit: "Запущен автоаудит",
+    decision_created: "Создано ручное решение",
     decision_edited: "Изменено решение",
     decision_approved: "Решение утверждено",
     week_reset: "Ожидающее решение сброшено новой неделей",
@@ -4335,6 +4336,8 @@ function renderAuditDrawer(member) {
   const hasAudit = auditId > 0;
   const approved = member.audit_status === "approved";
   const isSelf = Number(member.id) === Number(currentUser.id);
+  const canEditDecision = !approved && !isSelf &&
+    (hasAudit ? member.audit_status === "pending" : member.status === "active");
   const protectedLeadership = ["ГКА", "ЗГКА"].includes(member.role);
   const canManageAccount = managerRoles.includes(currentUser.role) &&
     (member.role !== "ГКА" || currentUser.role === "ГКА" || currentUser.hasFullGkaAccess);
@@ -4357,7 +4360,7 @@ function renderAuditDrawer(member) {
       ${[1, 2, 3, 4, 5].map((value) => `<button class="audit-criterion-button${auditDraft.criteria[key] === value ? " is-selected" : ""}"
         type="button" data-action="audit-set-criterion" data-criterion="${key}" data-value="${value}"
         aria-pressed="${auditDraft.criteria[key] === value}"
-        ${approved || isSelf ? "disabled" : ""}>${value}</button>`).join("")}
+        ${canEditDecision ? "" : "disabled"}>${value}</button>`).join("")}
     </div>
   </div>`).join("");
   const scoreHistoryLabel = member.last_audit_at
@@ -4381,22 +4384,27 @@ function renderAuditDrawer(member) {
     <div class="audit-drawer-score-track" style="--audit-score:${score}%"><span></span></div>
     <section class="audit-drawer-section">
       <h4>Рекомендованное решение: <span class="audit-recommendation" data-decision="${escapeHtml(member.recommendation)}">${escapeHtml(member.recommendation)}</span></h4>
-      ${hasAudit ? `<div class="audit-decision-options" role="group" aria-label="Выберите решение">
+      <div class="audit-decision-options" role="group" aria-label="Выберите решение">
         ${recommendations.map((decision) => `<button class="audit-decision-button${auditDraft.decision === decision ? " is-selected" : ""}"
           type="button" data-action="audit-set-decision" data-decision="${decision}"
-          ${approved || isSelf ? "disabled" : ""}>${decision}</button>`).join("")}
+          ${canEditDecision ? "" : "disabled"}>${decision}</button>`).join("")}
       </div>
       <label class="audit-criteria-row">Комментарий
-        <textarea id="audit-review-comment" class="input" maxlength="1000" ${approved || isSelf ? "disabled" : ""}>${escapeHtml(auditDraft.comment)}</textarea>
+        <textarea id="audit-review-comment" class="input" maxlength="1000" ${canEditDecision ? "" : "disabled"}>${escapeHtml(auditDraft.comment)}</textarea>
       </label>
       <div><h4>Ручная оценка</h4>${criteriaMarkup}</div>
+      ${!hasAudit && canEditDecision
+        ? `<p class="text-muted">Сохранение создаст решение этой недели и внесёт его в журнал аудита.</p>`
+        : ""}
       <div class="audit-drawer-actions">
         ${approved ? `<span class="audit-stamp">РЕШЕНИЕ УТВЕРЖДЕНО</span>`
           : isSelf ? `<p class="text-muted">Нельзя применять кадровое решение к самому себе.</p>`
-            : `<button class="btn" type="button" data-action="save-personnel-audit" data-id="${auditId}">Сохранить</button>
-              <button class="btn btn-gold" type="button" data-action="approve-personnel-audit" data-id="${auditId}">Утвердить решение</button>`}
-      </div>`
-        : `<p class="text-muted">Сначала запустите автоаудит недели — тогда появятся редактируемое решение и журнал.</p>`}
+            : canEditDecision ? `<button class="btn" type="button" data-action="save-personnel-audit" data-id="${auditId}">Сохранить</button>
+              <button class="btn btn-gold" type="button" data-action="approve-personnel-audit" data-id="${auditId}">Утвердить решение</button>`
+            : `<p class="text-muted">${hasAudit
+              ? "Это решение уже обработано и доступно только для просмотра."
+              : "Создать кадровое решение можно только для активного сотрудника."}</p>`}
+      </div>
     </section>
     <section class="audit-drawer-section">
       <h4>Управление аккаунтом</h4>
@@ -4460,7 +4468,13 @@ function closeAuditDrawer() {
 
 async function savePersonnelAuditDraft() {
   const member = auditMembers.find((item) => Number(item.id) === Number(auditDrawerUserId));
-  if (!member?.audit_id || !auditDraft) throw new Error("Сначала запустите автоаудит недели.");
+  if (!member || !auditDraft) throw new Error("Не удалось открыть выбранное кадровое решение.");
+  if (!member.audit_id) {
+    await createPersonnelAuditDraft(member);
+    notify("Решение создано, записано в журнал и ожидает утверждения.");
+    await loadAudit();
+    return;
+  }
   const result = await api(`/api/personnel-audits/${Number(member.audit_id)}`, {
     method: "PATCH",
     body: {
@@ -4478,22 +4492,50 @@ async function savePersonnelAuditDraft() {
   await loadAudit();
 }
 
-async function approvePersonnelAuditDecision() {
-  const member = auditMembers.find((item) => Number(item.id) === Number(auditDrawerUserId));
-  if (!member?.audit_id || !auditDraft) throw new Error("Сначала запустите автоаудит недели.");
-  if (Number(member.id) === Number(currentUser.id)) throw new Error("Нельзя применять кадровое решение к самому себе.");
-  const saved = await api(`/api/personnel-audits/${Number(member.audit_id)}`, {
-    method: "PATCH",
+async function createPersonnelAuditDraft(member) {
+  const result = await api(`/api/personnel-audits/members/${Number(member.id)}`, {
+    method: "POST",
     body: {
-      version: Number(member.audit_version),
+      expectedMemberVersion: Number(member.member_version),
       decision: auditDraft.decision,
       comment: auditDraft.comment,
       criteria: auditDraft.criteria
     }
   });
-  await api(`/api/personnel-audits/${Number(member.audit_id)}/approve`, {
+  member.audit_id = result.id;
+  member.audit_status = "pending";
+  member.audit_version = result.version;
+  member.audit_comment = auditDraft.comment;
+  member.criteria = { ...auditDraft.criteria };
+  member.recommendation = auditDraft.decision;
+  return result;
+}
+
+async function approvePersonnelAuditDecision() {
+  const member = auditMembers.find((item) => Number(item.id) === Number(auditDrawerUserId));
+  if (!member || !auditDraft) throw new Error("Не удалось открыть выбранное кадровое решение.");
+  if (Number(member.id) === Number(currentUser.id)) throw new Error("Нельзя применять кадровое решение к самому себе.");
+  let auditId = Number(member.audit_id);
+  let version;
+  if (!auditId) {
+    const created = await createPersonnelAuditDraft(member);
+    auditId = Number(created.id);
+    version = Number(created.version);
+  } else {
+    const saved = await api(`/api/personnel-audits/${auditId}`, {
+      method: "PATCH",
+      body: {
+        version: Number(member.audit_version),
+        decision: auditDraft.decision,
+        comment: auditDraft.comment,
+        criteria: auditDraft.criteria
+      }
+    });
+    version = Number(saved.version);
+  }
+  await api(`/api/personnel-audits/${auditId}/approve`, {
     method: "POST",
-    body: { version: saved.version }
+    body: { version }
   });
   notify("Решение утверждено и внесено в журнал кадрового аудита.");
   await loadAudit();

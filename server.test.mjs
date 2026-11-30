@@ -580,6 +580,51 @@ test("personnel audit calculates scores, enforces reviewer permissions and keeps
       criteria: { discipline: 3, activity: 3, documents: 3, rpQuality: 3 }
     })).status, 403);
 
+    const manualTargetId = Number(db.prepare(`INSERT INTO users
+      (username,password_hash,display_name,role,status)
+      VALUES (?,?,?,?,?)`).run(
+      "audit-manual-test", createHash(), "Сотрудник без автоаудита", "Юрист", "active"
+    ).lastInsertRowid);
+    const manualTarget = (await manager("/api/personnel-audits")).data.members
+      .find((item) => Number(item.id) === manualTargetId);
+    const manualCriteria = { discipline: 4, activity: 2, documents: 5, rpQuality: 3 };
+    const manualDraft = await manager(`/api/personnel-audits/members/${manualTargetId}`, "POST", {
+      expectedMemberVersion: manualTarget.member_version,
+      decision: "Оставить",
+      comment: "Ручной аудит из карточки сотрудника.",
+      criteria: manualCriteria
+    });
+    assert.equal(manualDraft.status, 201);
+    const savedManualTarget = (await manager("/api/personnel-audits")).data.members
+      .find((item) => Number(item.id) === manualTargetId);
+    assert.equal(savedManualTarget.audit_status, "pending");
+    assert.equal(savedManualTarget.recommendation, "Оставить");
+    assert.deepEqual(savedManualTarget.criteria, manualCriteria);
+    assert.equal((await manager("/api/personnel-audits/auto", "POST", {})).status, 200);
+    const afterRepeatedAutoAudit = (await manager("/api/personnel-audits")).data.members
+      .find((item) => Number(item.id) === manualTargetId);
+    assert.equal(afterRepeatedAutoAudit.audit_status, "pending");
+    assert.equal(afterRepeatedAutoAudit.recommendation, "Оставить");
+    assert.equal(afterRepeatedAutoAudit.audit_comment, "Ручной аудит из карточки сотрудника.");
+    assert.deepEqual(afterRepeatedAutoAudit.criteria, manualCriteria);
+    Object.assign(targetAudit, (await manager("/api/personnel-audits")).data.members
+      .find((item) => Number(item.id) === Number(targetAudit.id)));
+    assert.equal((await trainee(`/api/personnel-audits/members/${manualTargetId}`, "POST", {
+      expectedMemberVersion: manualTarget.member_version,
+      decision: "Оставить",
+      criteria: manualCriteria
+    })).status, 403);
+    assert.equal((await manager(`/api/personnel-audits/members/${ownAudit.id}`, "POST", {
+      expectedMemberVersion: ownAudit.member_version,
+      decision: "Оставить",
+      criteria: manualCriteria
+    })).status, 409);
+    assert.ok((await manager("/api/personnel-audits")).data.events
+      .some((event) => event.audit_id === manualDraft.data.id && event.event_type === "decision_created"));
+    assert.equal((await manager(`/api/personnel-audits/${manualDraft.data.id}/approve`, "POST", {
+      version: manualDraft.data.version
+    })).status, 200);
+
     const vacation = await manager(`/api/members/${targetAudit.id}/vacation`, "PATCH", {
       until: "2099-01-02",
       expectedVersion: targetAudit.member_version
