@@ -4552,6 +4552,9 @@ function renderAuditDrawer(member) {
     <dt>${label}</dt><dd>${escapeHtml(value || "Не указано")}</dd>
   </div>`;
   const forumProfile = String(member.profile_forum_url || "").trim();
+  const reprimandForm = $("#reprimand-form");
+  const reprimandStaging = $("#audit-reprimand-staging");
+  if (reprimandForm && reprimandStaging) reprimandStaging.append(reprimandForm);
   $("#audit-drawer-content").innerHTML = `
     <header class="audit-drawer-header">
       <div class="audit-score-ring" style="--audit-score:${score}%"><strong>${score}%</strong></div>
@@ -4659,7 +4662,6 @@ function renderAuditDrawer(member) {
         `<p class="audit-drawer-meta">${escapeHtml(event.created_at)} · ${escapeHtml(event.actor_name || "Удалённый пользователь")} · ${escapeHtml(event.decision || event.event_type)}${event.comment ? ` · ${escapeHtml(event.comment)}` : ""}</p>`
         ).join("")}</section>` : ""}
   `;
-  const reprimandForm = $("#reprimand-form");
   const reprimandSlot = $(".audit-reprimand-slot");
   if (reprimandForm && reprimandSlot) {
     reprimandSlot.append(reprimandForm);

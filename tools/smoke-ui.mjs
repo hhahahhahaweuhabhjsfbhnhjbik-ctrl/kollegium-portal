@@ -976,6 +976,8 @@ check(document.querySelectorAll("#audit-drawer .audit-criterion-button").length 
 "Панель кадрового аудита должна давать руководству четыре шкалы корректировки критериев 1–5.");
 document.querySelector('#audit-drawer [data-action="audit-set-criterion"][data-criterion="discipline"][data-value="4"]')
   ?.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+check(document.querySelector("#reprimand-member")?.isConnected,
+  "Перерисовка критериев не должна отсоединять форму выговора от кадрового аудита.");
 check(document.querySelector("#audit-drawer .audit-score-ring strong")?.textContent === "55%",
 "Изменение ручного критерия должно сразу пересчитывать отображаемый процент.");
 document.querySelector('#audit-drawer [data-action="audit-set-criterion"][data-criterion="discipline"][data-value="3"]')
