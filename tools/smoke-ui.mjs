@@ -354,6 +354,7 @@ const activityReportBodies = [];
 const completedRpCaseIds = new Set();
 let createdCustomCase = null;
 const audioTones = [];
+let fortuneSpeechCalls = 0;
 let failAttorneyRanking = false;
 let resolveAiAssistantResponse;
 const virtualConsole = new VirtualConsole();
@@ -376,6 +377,8 @@ const dom = new JSDOM(html, {
 const { window } = dom;
 const { document } = window;
 window.matchMedia = () => ({ matches: false });
+window.SpeechSynthesisUtterance = class {};
+window.speechSynthesis = { speak() { fortuneSpeechCalls += 1; } };
 window.HTMLElement.prototype.scrollIntoView = function scrollIntoView() {};
 window.HTMLDialogElement.prototype.showModal = function showModal() { this.setAttribute("open", ""); };
 window.HTMLDialogElement.prototype.close = function close() { this.removeAttribute("open"); };
@@ -1390,8 +1393,9 @@ check(requested.includes("POST /api/auth/logout") &&
 document.querySelector("#daily-fortune-trigger").click();
 check(!document.querySelector("#daily-fortune-message")?.classList.contains("hidden") &&
   document.querySelector("#daily-fortune-message")?.textContent.trim().length > 0 &&
-  document.querySelector("#daily-fortune-trigger")?.disabled,
-"Клик по снеговику должен показать и озвучить предсказание дня.");
+  document.querySelector("#daily-fortune-trigger")?.disabled &&
+  fortuneSpeechCalls === 0,
+"Клик по снеговику должен показать предсказание текстом и не включать озвучивание.");
 const appSource = await read("web/js/app.js");
 const fortuneSource = appSource.match(/const dailyFortunes = \[([\s\S]*?)\n\];/);
 const fortuneCount = fortuneSource?.[1].match(/^\s+"/gm)?.length || 0;

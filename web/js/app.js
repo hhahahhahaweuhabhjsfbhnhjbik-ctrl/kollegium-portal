@@ -5925,16 +5925,7 @@ function announceDailyFortune() {
   trigger.setAttribute("aria-expanded", "true");
   trigger.disabled = true;
   window.localStorage.setItem("kollegium-daily-fortune-date", dateKey);
-  if ("speechSynthesis" in window && typeof window.SpeechSynthesisUtterance === "function") {
-    const utterance = new window.SpeechSynthesisUtterance(text);
-    utterance.lang = "ru-RU";
-    utterance.onend = dismissDailyFortune;
-    utterance.onerror = dismissDailyFortune;
-    window.speechSynthesis.speak(utterance);
-    fortuneDismissTimer = window.setTimeout(dismissDailyFortune, 20000);
-  } else {
-    fortuneDismissTimer = window.setTimeout(dismissDailyFortune, 10000);
-  }
+  fortuneDismissTimer = window.setTimeout(dismissDailyFortune, 10000);
 }
 
 function scheduleDailyFortune() {
