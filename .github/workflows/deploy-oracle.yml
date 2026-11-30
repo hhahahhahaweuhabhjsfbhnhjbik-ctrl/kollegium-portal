@@ -87,7 +87,8 @@ jobs:
                  exit 1
                fi
                sudo docker compose -f deploy/oracle/compose.yaml start portal
-               if ! test -s "$backup_dir/portal.sqlite"; then
+               backup_db="$(sudo find "$backup_dir" -type f -name portal.sqlite -print -quit)"
+               if [ -z "$backup_db" ] || ! sudo test -s "$backup_db"; then
                  echo "SQLite backup is missing portal.sqlite; deployment aborted." >&2
                  exit 1
                fi
