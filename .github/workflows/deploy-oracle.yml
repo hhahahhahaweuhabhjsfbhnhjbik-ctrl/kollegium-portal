@@ -77,6 +77,7 @@ jobs:
              db_container="$(sudo docker compose -f deploy/oracle/compose.yaml ps -q portal)"
              db_before=""
              if [ -n "$db_container" ]; then
+               echo "Checking existing portal database before deployment."
                db_before="$(sudo docker exec "$db_container" node -e "const { DatabaseSync } = require(\"node:sqlite\"); const db = new DatabaseSync(\"/var/data/portal.sqlite\", { readOnly: true }); console.log(db.prepare(\"SELECT COUNT(*) AS count FROM users\").get().count); db.close();")"
                backup_name="portal-predeploy-$(date +%Y%m%d%H%M%S).sqlite"
                sudo install -d -m 700 /var/backups/kollegium-portal
@@ -91,7 +92,7 @@ jobs:
                sudo chmod 600 "/var/backups/kollegium-portal/$backup_name"
                sudo docker exec "$db_container" rm -f /var/data/portal-predeploy.sqlite
                test -s "/var/backups/kollegium-portal/$backup_name"
-               echo "Pre-deploy database backup created: /var/backups/kollegium-portal/$backup_name"
+               echo "Pre-deploy database backup verified; users before=$db_before."
              fi
              backup="/tmp/kollegium-portal-predeploy-$(date +%Y%m%d%H%M%S)"
              mkdir -p "$backup"
@@ -103,16 +104,35 @@ jobs:
              fi
              git fetch origin main
              git reset --hard origin/main
-             sudo docker compose -f deploy/oracle/compose.yaml up -d --build --force-recreate
+             if ! sudo docker compose -f deploy/oracle/compose.yaml up -d --build --force-recreate; then
+               echo "Compose failed during rebuild; current portal container state follows." >&2
+               sudo docker compose -f deploy/oracle/compose.yaml ps
+               portal_container="$(sudo docker compose -f deploy/oracle/compose.yaml ps -aq portal)"
+               if [ -n "$portal_container" ]; then
+                 sudo docker inspect --format "state={{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}}" "$portal_container"
+                 sudo docker inspect --format "health={{if .State.Health}}{{.State.Health.Status}}{{range .State.Health.Log}} exit={{.ExitCode}}:{{.Output}}{{end}}{{else}}not-configured{{end}}" "$portal_container"
+               fi
+               exit 1
+             fi
+             echo "Compose rebuild completed; waiting for the portal health endpoint."
              healthy=0
-             for attempt in $(seq 1 30); do
+             for attempt in $(seq 1 90); do
                if sudo docker compose -f deploy/oracle/compose.yaml exec -T portal node -e "fetch(\"http://127.0.0.1:3000/api/health\").then(response => response.json()).then(body => { if (!body.ok) process.exit(1); }).catch(() => process.exit(1))"; then
                  healthy=1
                  break
                fi
                sleep 2
              done
-             test "$healthy" -eq 1
+             if [ "$healthy" -ne 1 ]; then
+               echo "Portal health check timed out; current container state follows." >&2
+               sudo docker compose -f deploy/oracle/compose.yaml ps
+               portal_container="$(sudo docker compose -f deploy/oracle/compose.yaml ps -aq portal)"
+               if [ -n "$portal_container" ]; then
+                 sudo docker inspect --format "state={{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}}" "$portal_container"
+                 sudo docker inspect --format "health={{if .State.Health}}{{.State.Health.Status}}{{range .State.Health.Log}} exit={{.ExitCode}}:{{.Output}}{{end}}{{else}}not-configured{{end}}" "$portal_container"
+               fi
+               exit 1
+             fi
              db_after="$(sudo docker compose -f deploy/oracle/compose.yaml exec -T portal node -e "const { DatabaseSync } = require(\"node:sqlite\"); const db = new DatabaseSync(\"/var/data/portal.sqlite\", { readOnly: true }); console.log(db.prepare(\"SELECT COUNT(*) AS count FROM users\").get().count); db.close();")"
              if [ -n "$db_before" ] && [ "$db_after" -lt "$db_before" ]; then
                echo "User count decreased from $db_before to $db_after; deployment verification failed." >&2
