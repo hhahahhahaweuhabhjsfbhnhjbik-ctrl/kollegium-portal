@@ -44,15 +44,6 @@ export function parseTechCommand(content) {
   return match ? (match[1] || "help").toLowerCase() : null;
 }
 
-export function parseGiveawayCommand(content) {
-  const match = /^!giveway(?:\s+(on|stop|off|reset|done)(?:\s+([0-9]+(?:\.[0-9]+)+))?)?$/i.exec(String(content || "").trim());
-  if (!match) return null;
-  const action = (match[1] || "help").toLowerCase();
-  return match[2]
-    ? { action: action === "off" ? "stop" : action, prize: Number(match[2].replaceAll(".", "")) }
-    : (action === "off" ? "stop" : action);
-}
-
 export function parsePointCommand(content) {
   const match = /^!point\s+#(\d+)\s+(\d+)$/i.exec(String(content || "").trim());
   return match ? { userId: Number(match[1]), points: Number(match[2]) } : null;
@@ -347,7 +338,6 @@ export function startDiscordBot({
   onRpCaseReview,
   onServiceCommand,
   onServiceRestart,
-  onGiveawayCommand,
   onPointCommand,
   onPresence,
   healthUrl
@@ -373,11 +363,10 @@ export function startDiscordBot({
   });
   client.on(Events.MessageCreate, (message) => {
     const techAction = parseTechCommand(message.content);
-    const giveawayAction = parseGiveawayCommand(message.content);
     const pointCommand = parsePointCommand(message.content);
     const warnCommand = parseWarnCommand(message.content);
     const iskCommand = parseIskCommand(message.content);
-    if ((!techAction && !giveawayAction && !pointCommand && warnCommand === null && iskCommand === null) ||
+    if ((!techAction && !pointCommand && warnCommand === null && iskCommand === null) ||
         message.author.bot || message.guildId !== guildId) return;
 
     void (async () => {
@@ -432,30 +421,6 @@ export function startDiscordBot({
       })) {
         await message.reply({
           content: "Управлять порталом может только владелец или администратор сервера.",
-          allowedMentions: { parse: [], repliedUser: false }
-        });
-        return;
-      }
-
-      if (giveawayAction) {
-        if (giveawayAction === "help") {
-          await message.reply({
-            content: "Команды конкурса: `!giveway on 300.000` — начать неделю с призом, `!giveway stop` — остановить начисление баллов, `!giveway done` — закрыть неделю и показать места 1–5.",
-            allowedMentions: { parse: [], repliedUser: false }
-          });
-          return;
-        }
-        if (!onGiveawayCommand) throw new Error("Управление конкурсом не настроено.");
-        const giveawayRequest = typeof giveawayAction === "string"
-          ? { action: giveawayAction }
-          : giveawayAction;
-        const response = await onGiveawayCommand(
-          giveawayRequest.action,
-          message.author.id,
-          giveawayRequest.prize
-        );
-        await message.reply({
-          content: String(response).slice(0, 1900),
           allowedMentions: { parse: [], repliedUser: false }
         });
         return;

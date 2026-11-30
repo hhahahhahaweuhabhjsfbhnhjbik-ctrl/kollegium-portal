@@ -220,6 +220,13 @@
             </span>
             <span class="nav-sub-badge nav-sub-badge-practice">Кейсы</span>
           </button>
+          <button class="nav-subitem trainee-case-reviewer-only hidden" data-view="trainee-cases">
+            <span class="nav-subitem-label">
+              <svg class="icon icon-sm"><use href="/web/icons-sprite.svg#icon-28_training_exam"></use></svg>
+              <span>Ожидания решения</span>
+            </span>
+            <span class="nav-sub-badge nav-sub-badge-test">Очередь</span>
+          </button>
         </div>
         <button class="nav-item staff-only" data-view="laws">
           <svg class="icon"><use href="/web/icons-sprite.svg#icon-06_legislation"></use></svg>
@@ -247,7 +254,8 @@
         </button>
         <button class="nav-item staff-only" data-view="awards">
           <svg class="icon"><use href="/web/icons-sprite.svg#icon-12_achievements_badges"></use></svg>
-          <span class="nav-label">Награды и профиль</span>
+          <span class="nav-label">Профиль</span>
+          <span class="nav-counter nav-counter-danger hidden" id="profile-required-badge" aria-label="Профиль не заполнен">1</span>
         </button>
         <div class="nav-footer-reports staff-only">
           <div class="nav-group-title">ФИКСАЦИЯ ОТЧЁТОВ</div>
@@ -417,6 +425,8 @@
         </section>
 
         <section id="view-career" class="page-view staff-only career-path-only hidden">
+          <div id="trainee-path-view" class="hidden"></div>
+          <div id="career-path-legacy">
           <div class="grid-12">
             <section class="card col-span-12 career-path-hero">
               <span class="badge badge-gold">МОЙ ПУТЬ · <span id="career-path-role">—</span></span>
@@ -435,6 +445,35 @@
                 </div>
               </div>
               <div id="career-path-tasks" class="career-path-tasks" aria-live="polite"></div>
+            </section>
+          </div>
+          </div>
+        </section>
+
+        <section id="view-trainee-cases" class="page-view staff-only trainee-case-reviewer-only hidden">
+          <div class="grid-12">
+            <section class="card col-span-12 trainee-case-queue">
+              <header class="section-heading">
+                <div>
+                  <h2>Ожидания решения</h2>
+                  <p class="text-muted">IC-кейсы, заявки на повышение и обзвоны для старших адвокатов и руководства.</p>
+                </div>
+                <button class="btn btn-outline" type="button" data-action="refresh-trainee-cases">Обновить</button>
+              </header>
+              <div id="trainee-case-review-list" aria-live="polite">
+                <p class="trainee-case-queue-loading" role="status">Очередь появится после загрузки.</p>
+              </div>
+            </section>
+            <section class="card col-span-12 trainee-case-queue">
+              <header class="section-heading">
+                <div>
+                  <h2>Заявки на повышение и обзвоны</h2>
+                  <p class="text-muted">Результаты обязательных этапов и решения руководства.</p>
+                </div>
+              </header>
+              <div id="career-application-review-list" aria-live="polite">
+                <p class="trainee-case-queue-loading" role="status">Очередь появится после загрузки.</p>
+              </div>
             </section>
           </div>
         </section>
@@ -722,6 +761,9 @@
 
         <section id="view-tests" class="page-view staff-only hidden">
           <div class="grid-12">
+            <section class="card col-span-12 trainee-only hidden">
+              <button class="btn btn-outline" type="button" data-action="trainee-return-path">← Вернуться к маршруту обучения</button>
+            </section>
             <section id="law-exams-panel" class="card col-span-12 law-exams-panel" aria-labelledby="career-exam-title">
               <span class="badge badge-gold">ЭКЗАМЕНЫ НА ЭТАПЕ · <span id="law-exam-role">—</span></span>
               <h3 id="career-exam-title">Экзамены по кодексам</h3>
@@ -838,7 +880,39 @@
 
         <section id="view-awards" class="page-view staff-only hidden">
           <div class="card">
-            <h2 style="font-size: 18px; font-weight: 800; margin-bottom: 16px;">Награды и достижения</h2>
+            <h2 style="font-size: 18px; font-weight: 800; margin-bottom: 16px;">Профиль</h2>
+            <div id="member-profile-notice" class="member-profile-notice hidden" role="status">
+              <strong>Заполните обязательные данные профиля</strong>
+              <p>Пока данные не заполнены и не сохранены, отправлять отчёты нельзя. Их можно изменить в любой момент.</p>
+            </div>
+            <form id="member-profile-form" class="member-profile-form">
+              <label>Полное имя персонажа
+                <input class="input" id="member-profile-name" name="characterFullName" type="text"
+                  minlength="3" maxlength="100" autocomplete="name" required>
+              </label>
+              <label>Номер паспорта
+                <input class="input" id="member-profile-passport" name="passportNumber" type="text"
+                  minlength="2" maxlength="32" autocomplete="off" required>
+              </label>
+              <label>Должность на сайте
+                <input class="input" id="member-profile-position" name="position" type="text" readonly aria-readonly="true">
+              </label>
+              <label>Телефон
+                <input class="input" id="member-profile-phone" name="phone" type="tel"
+                  minlength="7" maxlength="30" autocomplete="tel" required>
+              </label>
+              <label>Почта Discord
+                <input class="input" id="member-profile-discord-email" name="discordEmail" type="email"
+                  maxlength="254" pattern="[A-Za-z0-9._%+-]+@sa\.com" title="Используйте адрес, оканчивающийся на @sa.com"
+                  autocomplete="email" required>
+              </label>
+              <label>Профиль на форуме
+                <input class="input" id="member-profile-forum-url" name="forumProfileUrl" type="url"
+                  maxlength="500" placeholder="https://forum.gta5rp.com/members/..." required>
+              </label>
+              <button class="btn btn-gold" type="button" data-action="save-member-profile">Сохранить данные</button>
+              <span id="member-profile-status" class="text-muted" role="status" aria-live="polite"></span>
+            </form>
             <div class="awards-grid" id="awardsGrid"></div>
           </div>
           <div class="card discord-settings">
@@ -910,7 +984,34 @@
               </div>
               <div id="giveaway-ranking" class="giveaway-ranking" aria-live="polite"></div>
             </section>
-            <p class="giveaway-admin-note">Управление в Discord: <code>!giveway on 300.000</code> — новая неделя, <code>!giveway stop</code> — пауза, <code>!giveway done</code> — итоги 1–5 места.</p>
+            <section id="giveaway-admin-panel" class="giveaway-admin-panel manager-only hidden"
+                aria-labelledby="giveaway-admin-title">
+              <div>
+                <span class="badge badge-gold">УПРАВЛЕНИЕ КОНКУРСОМ</span>
+                <h3 id="giveaway-admin-title">Настройки недели</h3>
+                <p class="text-muted">Управление доступно ГКА и ЗГКА. Завершение и сброс требуют подтверждения.</p>
+              </div>
+              <label>Приз победителю, $
+                <input id="giveaway-prize-input" class="input" type="number" min="1" max="1000000000"
+                  step="1000" inputmode="numeric" required>
+              </label>
+              <div class="giveaway-admin-actions">
+                <button class="btn btn-gold" type="button" data-action="manage-giveaway" data-giveaway-action="start">
+                  Начать новую неделю
+                </button>
+                <button id="giveaway-pause" class="btn" type="button" data-action="manage-giveaway" data-giveaway-action="pause">
+                  Приостановить
+                </button>
+                <button id="giveaway-resume" class="btn" type="button" data-action="manage-giveaway" data-giveaway-action="resume">
+                  Продолжить
+                </button>
+                <button id="giveaway-reset" class="btn audit-destructive" type="button"
+                  data-action="manage-giveaway" data-giveaway-action="reset">Сбросить баллы</button>
+                <button id="giveaway-finish" class="btn audit-destructive" type="button"
+                  data-action="manage-giveaway" data-giveaway-action="finish">Завершить неделю</button>
+              </div>
+              <p id="giveaway-admin-message" class="text-muted" role="status" aria-live="polite"></p>
+            </section>
           </div>
         </section>
 
@@ -957,6 +1058,9 @@
                 <button class="btn" type="button" data-action="test-audit-notification" data-type="dismissal">Тест увольнения</button>
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button class="btn btn-gold manager-only hidden" type="button" data-action="run-personnel-auto-audit">
+                  Автоаудит недели
+                </button>
                 <button class="btn head-only hidden" type="button" data-action="purge-all-members">
                   Удалить все аккаунты, кроме моего
                 </button>
@@ -965,36 +1069,85 @@
                 </button>
               </div>
             </div>
-            <form id="reprimand-form" class="audit-reprimand-form">
-              <h3>Оформить выговор</h3>
-              <select class="input" id="reprimand-member" required><option value="">Выберите сотрудника</option></select>
-              <textarea class="input" id="reprimand-reason" required minlength="4" maxlength="1000" placeholder="Основание выговора"></textarea>
-              <input class="input" id="reprimand-photo" type="file" accept="image/jpeg,image/png,image/webp" required />
-              <button class="btn btn-gold" type="submit">Выдать выговор</button>
-            </form>
+            <div id="audit-reprimand-staging" class="hidden">
+              <form id="reprimand-form" class="audit-reprimand-form">
+                <select class="input" id="reprimand-member" required><option value="">Выберите сотрудника</option></select>
+                <textarea class="input" id="reprimand-reason" required minlength="4" maxlength="1000" placeholder="Основание выговора"></textarea>
+                <input class="input" id="reprimand-photo" type="file" accept="image/jpeg,image/png,image/webp" required />
+                <button class="btn audit-destructive" type="submit">Выдать выговор</button>
+              </form>
+            </div>
             <div class="audit-table-toolbar">
               <label class="audit-search" for="audit-search">
                 <svg class="icon icon-sm" aria-hidden="true"><use href="/web/icons-sprite.svg#icon-15_search_archive"></use></svg>
                 <input class="input" id="audit-search" type="search" autocomplete="off"
-                  placeholder="Имя, логин, должность или статус">
+                  placeholder="Имя, логин, #номер, должность или статус">
               </label>
               <span id="audit-member-count" class="text-muted" aria-live="polite"></span>
+            </div>
+            <div class="audit-filters" aria-label="Фильтры кадрового аудита">
+              <div id="audit-role-filters" class="audit-role-filters" role="group" aria-label="Группа сотрудников">
+                <button class="audit-chip is-active" type="button" data-action="audit-filter-group" data-group="all" aria-pressed="true">Все</button>
+                <button class="audit-chip" type="button" data-action="audit-filter-group" data-group="leadership" aria-pressed="false">Руководство</button>
+                <button class="audit-chip" type="button" data-action="audit-filter-group" data-group="senior" aria-pressed="false">Старшие</button>
+                <button class="audit-chip" type="button" data-action="audit-filter-group" data-group="attorneys" aria-pressed="false">Адвокаты</button>
+                <button class="audit-chip" type="button" data-action="audit-filter-group" data-group="trainees" aria-pressed="false">Стажёры</button>
+                <button class="audit-chip" type="button" data-action="audit-filter-group" data-group="technical" aria-pressed="false">Тех. состав</button>
+              </div>
+              <label class="audit-toggle"><input id="audit-needs-review" type="checkbox"> Требуют аудита &gt; 7 дней</label>
+              <label class="audit-toggle"><input id="audit-pending-review" type="checkbox"> Ждут утверждения</label>
+              <label class="audit-sort-label" for="audit-sort">Сортировка
+                <select class="input" id="audit-sort">
+                  <option value="risk">По риску</option>
+                  <option value="score">По баллу</option>
+                  <option value="name">По имени</option>
+                  <option value="position">По должности</option>
+                </select>
+              </label>
+              <label class="audit-sort-label" for="audit-page-size">Строк
+                <select class="input" id="audit-page-size">
+                  <option value="10">10</option>
+                  <option value="25">25</option>
+                </select>
+              </label>
+            </div>
+            <div id="audit-bulk-toolbar" class="audit-bulk-toolbar hidden">
+              <span id="audit-selected-count" class="text-muted">Выбрано: 0</span>
+              <button class="btn btn-gold" type="button" data-action="approve-personnel-audits">Утвердить выбранные</button>
             </div>
             <div class="table-wrap audit-table-wrap">
               <table class="data-table tabular-nums">
                 <thead>
                   <tr>
+                    <th><span class="sr-only">Выбрать</span></th>
                     <th>Сотрудник</th>
                     <th>Должность / статус</th>
                     <th>Выговоры</th>
                     <th>Документы</th>
                     <th>Иски</th>
-                    <th>Доступ</th>
+                    <th>Баллы недели</th>
+                    <th>Решение</th>
                   </tr>
                 </thead>
                 <tbody id="auditTableBody"></tbody>
               </table>
             </div>
+            <nav class="audit-pagination" aria-label="Страницы кадрового аудита">
+              <button class="btn" type="button" data-action="audit-page" data-offset="-1">Назад</button>
+              <span id="audit-page-label" class="text-muted" aria-live="polite"></span>
+              <button class="btn" type="button" data-action="audit-page" data-offset="1">Далее</button>
+            </nav>
+            <section class="audit-event-log" aria-labelledby="audit-event-log-title">
+              <h3 id="audit-event-log-title">Журнал кадрового аудита</h3>
+              <div id="audit-event-list" class="audit-event-list"></div>
+            </section>
+          </div>
+          <div id="audit-drawer" class="audit-drawer hidden" aria-hidden="true">
+            <button class="audit-drawer-backdrop" type="button" data-action="close-audit-drawer" aria-label="Закрыть панель"></button>
+            <aside class="audit-drawer-panel" role="dialog" aria-modal="true" aria-labelledby="audit-drawer-title">
+              <button class="audit-drawer-close" type="button" data-action="close-audit-drawer" aria-label="Закрыть">×</button>
+              <div id="audit-drawer-content"></div>
+            </aside>
           </div>
         </section>
 
@@ -1053,12 +1206,16 @@
             <div class="card col-span-5">
               <h2>Сдать отчёт</h2>
               <p class="text-muted">Номер отчёта присваивается автоматически. Для вызова и залога приложите скриншот; описание требуется только для вызова.</p>
+              <div id="member-profile-report-restriction" class="empty-state hidden" role="alert">
+                Перед отправкой отчётов заполните и сохраните обязательные данные в разделе «Профиль».
+                <button class="text-button" type="button" data-view="awards">Заполнить профиль →</button>
+              </div>
               <div id="activity-report-restriction" class="empty-state hidden" role="status">
                 Обычные отчёты по вызовам и залогам откроются после одобрения заявки на адвоката.
                 Пока завершите карьерные тесты и практику в разделе «Практика РП».
                 <button class="text-button" type="button" data-view="practice">Перейти к практике →</button>
               </div>
-              <form id="activity-report-form" class="activity-report-form">
+              <form id="activity-report-form" class="activity-report-form hidden">
                 <label>Тип события
                   <select class="input" id="activity-report-type" required>
                     <option value="call">Вызов</option>
@@ -1273,6 +1430,6 @@
     </div>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="/api/frontend/loader?v=20261129-16"></script>
+  <script type="module" src="/api/frontend/loader?v=20261130-2"></script>
 </body>
 </html>

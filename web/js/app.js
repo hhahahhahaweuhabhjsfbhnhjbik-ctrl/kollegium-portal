@@ -66,6 +66,13 @@ const reportMetrics = [
 let currentUser = null;
 let csrfToken = "";
 let interviewLocked = false;
+let auditWeekStart = "";
+let auditEvents = [];
+let auditPage = 0;
+let auditGroup = "all";
+let auditSelectedIds = new Set();
+let auditDrawerUserId = null;
+let auditDraft = null;
 let toastTimer = 0;
 let quizSession = null;
 let rpPracticeLevel = null;
@@ -90,6 +97,7 @@ let activePhotozotGroup = "";
 let activityReportPhoto = null;
 let activityReportPhotoUrl = "";
 let activityReportPhotoRequest = 0;
+let memberProfileComplete = false;
 let photoViewerReturnFocus = null;
 let currentView = "dashboard";
 let auditMembers = [];
@@ -104,6 +112,13 @@ let aiLawsuitAnswer = "";
 let aiGeneratedLawsuitDocument = null;
 let aiCooldownTimer = null;
 let aiCooldownSeconds = 0;
+let traineePathState = null;
+let traineeQuizAttemptId = 0;
+let traineeQuizAttempt = null;
+let traineeQuizResult = null;
+let traineePathStage = 1;
+let traineeVideoHeartbeatTimer = 0;
+const traineeCaseReviewerRoles = ["ГКА", "ЗГКА", "Ст.Адвокат"];
 const activityReportLabels = {
   call: "Вызов",
   bail: "Залог"
@@ -111,6 +126,7 @@ const activityReportLabels = {
 const viewPaths = {
   dashboard: "/page/home",
   career: "/page/career",
+  "trainee-cases": "/page/trainee-cases",
   memo: "/page/memo",
   appeals: "/page/appeals",
   lawsuits: "/page/iski",
@@ -463,6 +479,22 @@ function displayDate(value) {
   return match ? `${match[3]}.${match[2]}.${match[1]}` : "—";
 }
 
+function dateInMoscow(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Moscow",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function nextMoscowDate() {
+  const [year, month, day] = dateInMoscow().split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+}
+
 function isManager() {
   return managerRoles.includes(currentUser?.role);
 }
@@ -481,6 +513,12 @@ function applyRoleVisibility() {
   const hasPractice = currentUser.role !== "Гражданин";
   const careerPathRole = Object.hasOwn(promotionPracticeRanks, currentUser.role);
   const trainee = currentUser.role === "Стажер КА";
+  clearInterval(traineeVideoHeartbeatTimer);
+  traineeQuizAttemptId = 0;
+  traineeQuizAttempt = null;
+  traineeQuizResult = null;
+  traineePathStage = 1;
+  document.body.classList.toggle("trainee-learning-mode", trainee);
   setHidden(".staff-only", citizen);
   setHidden(".citizen-only", !citizen);
   setHidden(".manager-only", !manager);
@@ -488,6 +526,8 @@ function applyRoleVisibility() {
   setHidden(".document-only", !canUseDocuments());
   setHidden(".practice-only", !hasPractice);
   setHidden(".career-path-only", !careerPathRole);
+  setHidden(".trainee-only", !trainee);
+  setHidden(".trainee-case-reviewer-only", !traineeCaseReviewerRoles.includes(currentUser.role));
   setHidden(".career-general-practice-only", trainee);
   const practiceNav = $("#practice-nav");
   const practiceLocked = !hasPractice;
@@ -515,7 +555,10 @@ function applyRoleVisibility() {
 }
 
 function showAuth(message = "") {
+  clearInterval(traineeVideoHeartbeatTimer);
   currentUser = null;
+  document.body.classList.remove("trainee-learning-mode");
+  traineePathState = null;
   $("#session-loading").classList.add("hidden");
   $("#app-shell").classList.add("hidden");
   $("#pending-screen").classList.add("hidden");
@@ -565,16 +608,22 @@ async function enterSession(session) {
   $("#pending-screen").classList.add("hidden");
   $("#app-shell").classList.remove("hidden");
   applyRoleVisibility();
+  memberProfileComplete = Boolean(currentUser.memberProfileComplete);
+  updateActivityReportProfileGate(memberProfileComplete);
   const requestedView = viewsByPath.get(window.location.pathname) || "dashboard";
-  const targetView = viewIsAllowed(requestedView) ? requestedView : "dashboard";
+  const targetView = currentUser.role === "Стажер КА"
+    ? "career"
+    : viewIsAllowed(requestedView) ? requestedView : "dashboard";
   const careerPathTask = Object.hasOwn(promotionPracticeRanks, currentUser.role) && targetView !== "career"
     ? loadCareerPath({ showIntro: false }).catch((error) => {
       notify(`Не удалось загрузить прогресс карьерного пути: ${error.message}`);
     })
     : Promise.resolve();
-  const notificationsTask = loadNotifications().catch((error) => {
-    notify(`Не удалось загрузить уведомления: ${error.message}`);
-  });
+  const notificationsTask = currentUser.role === "Стажер КА"
+    ? Promise.resolve()
+    : loadNotifications().catch((error) => {
+      notify(`Не удалось загрузить уведомления: ${error.message}`);
+    });
   await Promise.all([navigate(targetView), careerPathTask, notificationsTask]);
   const discordResult = new URLSearchParams(window.location.search).get("discord");
   if (discordResult) {
@@ -654,6 +703,10 @@ function closePhotoViewer() {
 }
 
 function viewIsAllowed(name) {
+  if (currentUser?.role === "Стажер КА" &&
+      (name !== "career" && !(name === "tests" && traineePathState?.testsUnlocked))) {
+    return false;
+  }
   const section = $(`#view-${name}`);
   return Boolean(section && !section.classList.contains("hidden"));
 }
@@ -669,6 +722,7 @@ async function navigate(name) {
   const loaders = {
     dashboard: loadDashboard,
     career: loadCareerPath,
+    "trainee-cases": loadTraineeCaseQueue,
     lawsuits: loadLawsuits,
     appeals: loadAppeals,
     laws: loadLaws,
@@ -687,6 +741,516 @@ async function navigate(name) {
   } catch (error) {
     notify(error.message);
   }
+}
+
+const traineePathSteps = [
+  "Видео-лекция",
+  "Вопросы по видео",
+  "Тесты УК, АК, ПК",
+  "Разбор IC-кейса",
+  "Заявка на повышение"
+];
+
+function traineeStepAvailable(stage, data) {
+  if (stage === 1) return true;
+  if (stage === 2) return data.videoCompleted;
+  if (stage === 3) return data.quizPassed;
+  if (stage === 4) return data.videoCompleted && data.quizPassed && data.allExamsPassed;
+  return stage === 5 && data.caseStatus === "accepted";
+}
+
+function traineeStepComplete(stage, data) {
+  if (stage === 1) return data.videoCompleted;
+  if (stage === 2) return data.quizPassed;
+  if (stage === 3) return data.allExamsPassed;
+  if (stage === 4) return data.caseStatus === "accepted";
+  return data.applicationStatus === "approved";
+}
+
+function traineeStageMarkup(stage, data) {
+  const available = traineeStepAvailable(stage, data);
+  const complete = traineeStepComplete(stage, data);
+  const current = stage === traineePathStage;
+  const className = [
+    "trainee-step",
+    complete ? "is-complete" : "",
+    current ? "is-current" : "",
+    !available ? "is-locked" : ""
+  ].filter(Boolean).join(" ");
+  const status = complete ? "Выполнено" : !available ? "Закрыто" : current ? "Текущий этап" : "Доступно";
+  return `<button class="${className}" type="button" data-action="open-trainee-stage"
+      data-stage="${stage}" ${available ? "" : "disabled"}>
+    <span class="trainee-step-number">${stage}</span>
+    <span class="trainee-step-copy"><strong>${traineePathSteps[stage - 1]}</strong><small>${status}</small></span>
+  </button>`;
+}
+
+function traineeVideoPanel(data) {
+  if (!data.videoConfigured) {
+    return `<div class="trainee-video-placeholder" role="status">
+      <div class="trainee-video-placeholder-icon" aria-hidden="true">▶</div>
+      <strong>Видео-лекция ещё не загружена</strong>
+      <p>${escapeHtml(data.videoError || "Доступ к следующим этапам откроется после просмотра видео.")}</p>
+    </div>`;
+  }
+  const percent = Math.min(100, Math.floor(
+    Number(data.videoPositionSeconds || 0) / Number(data.videoDurationSeconds) * 100
+  ));
+  const eligible = Boolean(data.videoEligibleToComplete || percent >= 90);
+  return `<video class="trainee-video" id="trainee-video" disablePictureInPicture playsinline
+      preload="metadata" src="/api/trainee-path/video"></video>
+    <div class="trainee-video-controls" role="group" aria-label="Управление видео">
+      <button class="btn" type="button" data-action="toggle-trainee-video">Воспроизвести</button>
+      <button class="btn" type="button" data-action="rewind-trainee-video" aria-label="Отмотать на 15 секунд назад">↶ 15 сек.</button>
+      <button class="btn" type="button" data-action="toggle-trainee-mute" aria-pressed="false">Выключить звук</button>
+      <label class="trainee-video-volume">
+        <span>Громкость</span>
+        <input id="trainee-video-volume" type="range" min="0" max="100" step="5" value="100" aria-label="Громкость видео">
+      </label>
+      <span id="trainee-video-time" class="trainee-video-time">00:00</span>
+    </div>
+    <div class="trainee-video-progress" role="progressbar" aria-label="Прогресс просмотра"
+        aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}">
+      <span id="trainee-video-progress-bar" style="width:${percent}%"></span>
+    </div>
+    <div class="trainee-video-progress-copy"><span id="trainee-video-progress-copy">
+      ${eligible ? "Просмотрено достаточно. Нажмите кнопку ниже, чтобы продолжить." : "Засчитывается только последовательный просмотр"}
+    </span><strong id="trainee-video-progress-label">${percent}%</strong></div>
+    <button id="trainee-video-complete" class="btn btn-gold trainee-video-complete" type="button"
+      data-action="confirm-trainee-video" ${eligible ? "" : "disabled"}>
+      Я посмотрел(а) видео — продолжить
+    </button>`;
+}
+
+function traineeQuizPanel() {
+  if (!traineeQuizAttempt) {
+    const result = traineeQuizResult
+      ? `<div class="trainee-quiz-result ${traineeQuizResult.passed ? "is-passed" : "is-failed"}">
+          <strong>${traineeQuizResult.passed ? "Тест пройден" : "Нужно повторить"}</strong>
+          <span>${traineeQuizResult.score} из ${traineeQuizResult.total}; для зачёта нужно ${traineeQuizResult.required}.</span>
+          ${traineeQuizResult.passed ? "" : "<p>Рекомендуем ещё раз посмотреть видео и повторить тест.</p>"}
+        </div>
+        <div class="trainee-quiz-review">${traineeQuizResult.results.map((item, index) =>
+          `<article class="trainee-quiz-answer ${item.correct ? "is-correct" : "is-incorrect"}">
+            <strong>${index + 1}. ${escapeHtml(item.question)}</strong>
+            <p>Ваш ответ: ${escapeHtml(item.selectedAnswer)}</p>
+            ${item.correct ? "" : `<p>Правильный ответ: ${escapeHtml(item.correctAnswer)}</p>`}
+            <small>${escapeHtml(item.explanation)}</small>
+          </article>`).join("")}</div>`
+      : "";
+    return `${result}<div class="trainee-stage-actions">
+      <button class="btn btn-gold" type="button" data-action="start-trainee-quiz">Начать тест</button>
+    </div>`;
+  }
+  return `<form id="trainee-quiz-form" class="trainee-quiz-form">
+    ${traineeQuizAttempt.questions.map((question, index) =>
+      `<fieldset class="trainee-question">
+        <legend><span>${index + 1}</span>${escapeHtml(question.question)}</legend>
+        ${question.answers.map((answer, answerIndex) =>
+          `<label><input type="radio" name="trainee-answer-${index}" value="${answerIndex}" required>
+            <span>${escapeHtml(answer)}</span></label>`).join("")}
+      </fieldset>`).join("")}
+    <button class="btn btn-gold" type="button" data-action="submit-trainee-quiz">Проверить ответы</button>
+  </form>`;
+}
+
+function traineeCasePanel(data) {
+  if (!data.caseUnlocked || !data.case) {
+    return `<div class="trainee-empty-state">Сначала пройдите этапы с видео, вопросами и тестами по кодексам.</div>`;
+  }
+  if (data.caseStatus === "accepted") {
+    return `<div class="trainee-quiz-result is-passed"><strong>Кейс принят</strong>
+      <span>Следующий этап — заявка на повышение.</span>
+      ${data.caseReviewComment ? `<p>${escapeHtml(data.caseReviewComment)}</p>` : ""}</div>`;
+  }
+  if (data.caseStatus === "submitted") {
+    return `<div class="trainee-empty-state"><strong>Кейс отправлен наставнику</strong>
+      <p>Мы сообщим о результате проверки. Следующий этап откроется после принятия кейса.</p></div>`;
+  }
+  return `<article class="trainee-case">
+      <h3>${escapeHtml(data.case.title)}</h3>
+      <p>${escapeHtml(data.case.description)}</p>
+    </article>
+    ${data.caseReviewComment ? `<div class="trainee-review-note"><strong>Комментарий наставника</strong>
+      <p>${escapeHtml(data.caseReviewComment)}</p></div>` : ""}
+    <form id="trainee-case-form" class="trainee-case-form">
+      <fieldset class="trainee-decision-list"><legend>Выберите первый шаг</legend>
+        ${data.case.decisions.map((decision, index) =>
+          `<label><input type="radio" name="trainee-case-decision" value="${index}" required>
+            <span>${escapeHtml(decision)}</span></label>`).join("")}
+      </fieldset>
+      <button class="btn btn-gold" type="button" data-action="submit-trainee-case">Отправить наставнику</button>
+    </form>`;
+}
+
+function traineeStageContent(stage, data) {
+  if (stage === 1) {
+    return `<header class="trainee-stage-heading">
+        <span class="trainee-stage-kicker">ЭТАП 1 · ВИДЕО</span>
+        <h2>Видео-лекция: основы работы адвоката</h2>
+        <p>Смотрите видео последовательно. Вперёд перемотать нельзя; можно отмотать назад на 15 секунд. После просмотра подтвердите его кнопкой.</p>
+      </header>
+      <div class="trainee-video-frame">${traineeVideoPanel(data)}</div>
+      <div class="trainee-stage-actions">
+        <button class="btn btn-gold" type="button" data-action="open-trainee-stage" data-stage="2"
+          ${data.videoCompleted ? "" : "disabled"}>К вопросам по видео</button>
+        ${data.videoCompleted ? `<span class="trainee-success">Просмотр засчитан</span>` : ""}
+      </div>`;
+  }
+  if (stage === 2) {
+    return `<header class="trainee-stage-heading">
+        <span class="trainee-stage-kicker">ЭТАП 2 · ПРОВЕРКА ЗНАНИЙ</span>
+        <h2>Вопросы по видео</h2>
+        <p>Порядок вопросов и вариантов ответов меняется при каждой попытке. Для зачёта нужно ответить верно минимум на 4 из 5.</p>
+      </header>${traineeQuizPanel()}`;
+  }
+  if (stage === 3) {
+    const labels = { uk: "УК", ak: "АК", pk: "ПК" };
+    return `<header class="trainee-stage-heading">
+        <span class="trainee-stage-kicker">ЭТАП 3 · ТЕСТЫ</span>
+        <h2>Тесты УК, АК, ПК</h2>
+        <p>Используются действующие тесты портала. Для зачёта по каждому тесту требуется не менее 70%.</p>
+      </header>
+      <div class="trainee-exam-status">${["uk", "ak", "pk"].map((subject) =>
+        `<div class="trainee-exam-chip ${data.passedSubjects.includes(subject) ? "is-complete" : ""}">
+          <span>${labels[subject]}</span><strong>${data.passedSubjects.includes(subject) ? "Сдан" : "Ожидает"}</strong>
+        </div>`).join("")}</div>
+      <div class="trainee-stage-actions">
+        <button class="btn btn-gold" type="button" data-action="open-trainee-tests">Перейти к тестам</button>
+      </div>`;
+  }
+  if (stage === 4) {
+    return `<header class="trainee-stage-heading">
+        <span class="trainee-stage-kicker">ЭТАП 4 · IC-КЕЙС</span>
+        <h2>Разбор ситуации с наставником</h2>
+        <p>Выберите решение по кейсу. Наставник проверит выбранный вариант и оставит комментарий.</p>
+      </header>${traineeCasePanel(data)}`;
+  }
+  return `<header class="trainee-stage-heading">
+      <span class="trainee-stage-kicker">ЭТАП 5 · ПОВЫШЕНИЕ</span>
+      <h2>Заявка на повышение до юриста</h2>
+      <p>Соберём результаты пройденных этапов и отправим заявку руководству.</p>
+    </header>
+    <div class="trainee-promotion-status ${data.applicationStatus === "rejected" ? "is-failed" : ""}">
+      ${data.applicationStatus === "pending"
+        ? "Заявка отправлена. Дождитесь решения руководства."
+        : data.applicationStatus === "rejected"
+          ? "Заявка возвращена. Проверьте комментарий и отправьте её повторно."
+          : "Все этапы маршрута пройдены."}
+    </div>
+    ${data.applicationStatus === "pending" ? "" :
+      `<button class="btn btn-gold" type="button" data-action="submit-trainee-promotion">Отправить заявку</button>`}`;
+}
+
+function renderTraineeLearningPath(data, requestedStage = null) {
+  traineePathState = { ...data, testsUnlocked: Boolean(data.quizPassed) };
+  traineePathStage = requestedStage && traineeStepAvailable(requestedStage, traineePathState)
+    ? requestedStage
+    : data.currentStage;
+  const completed = traineePathSteps.filter((_, index) =>
+    traineeStepComplete(index + 1, traineePathState)).length;
+  const root = $("#trainee-path-view");
+  $("#career-path-legacy").classList.add("hidden");
+  root.classList.remove("hidden");
+  root.innerHTML = `<div class="trainee-path-shell">
+    <nav class="trainee-step-navigation" aria-label="Этапы обучения">
+      ${traineePathSteps.map((_, index) => traineeStageMarkup(index + 1, traineePathState)).join("")}
+    </nav>
+    <section class="trainee-stage-panel">
+      <div class="trainee-overall-progress">
+        <div><strong>Ваш маршрут</strong><span>${completed} из 5 этапов</span></div>
+        <div class="trainee-overall-track"><span style="width:${completed * 20}%"></span></div>
+      </div>
+      <div id="trainee-stage-content">${traineeStageContent(traineePathStage, traineePathState)}</div>
+    </section>
+  </div>`;
+  bindTraineeVideo();
+}
+
+async function loadTraineePath(stage = null) {
+  const data = await api("/api/trainee-path");
+  renderTraineeLearningPath(data, stage);
+}
+
+function traineeReviewCardMarkup(item) {
+  const submittedAt = item.case_submitted_at || "—";
+  return `<article class="trainee-review-card" data-trainee-case-user-id="${Number(item.user_id)}">
+    <header class="trainee-review-card-heading">
+      <div>
+        <h3>${escapeHtml(item.display_name)}</h3>
+        <p>#${Number(item.user_id)} · ${escapeHtml(item.username)} · ${escapeHtml(item.role)}</p>
+      </div>
+      <time>${escapeHtml(submittedAt)}</time>
+    </header>
+    <div class="trainee-review-card-content">
+      <div><strong>Выбранное решение</strong><p>${escapeHtml(item.case_decision)}</p></div>
+    </div>
+    <label class="trainee-review-comment-label" for="trainee-review-comment-${Number(item.user_id)}">
+      Комментарий наставника <span>обязателен при возврате</span>
+    </label>
+    <textarea class="input" data-trainee-review-comment id="trainee-review-comment-${Number(item.user_id)}"
+      rows="3" maxlength="1000" placeholder="Напишите комментарий к решению или рекомендации по доработке."></textarea>
+    <div class="trainee-review-actions">
+      <button class="btn btn-gold" type="button" data-action="review-trainee-case"
+        data-user-id="${Number(item.user_id)}" data-decision="accepted">Принять кейс</button>
+      <button class="btn btn-outline trainee-review-return" type="button" data-action="review-trainee-case"
+        data-user-id="${Number(item.user_id)}" data-decision="returned">Вернуть на доработку</button>
+    </div>
+  </article>`;
+}
+
+function renderTraineeCaseQueue(cases) {
+  const container = $("#trainee-case-review-list");
+  container.innerHTML = cases.length
+    ? cases.map(traineeReviewCardMarkup).join("")
+    : `<div class="trainee-empty-state"><strong>Новых кейсов пока нет</strong>
+        <p>Когда стажёр отправит IC-кейс, он появится здесь для проверки.</p></div>`;
+}
+
+async function loadTraineeCaseQueue() {
+  const container = $("#trainee-case-review-list");
+  const careerContainer = $("#career-application-review-list");
+  container.innerHTML = `<p class="trainee-case-queue-loading" role="status">Загружаем очередь кейсов…</p>`;
+  careerContainer.innerHTML = `<p class="trainee-case-queue-loading" role="status">Загружаем заявки…</p>`;
+  try {
+    const [caseData, applicationData] = await Promise.all([
+      api("/api/trainee-path/cases/queue"),
+      api("/api/applications?career=1")
+    ]);
+    if (!Array.isArray(caseData.cases)) throw new Error("Сервер вернул некорректную очередь кейсов.");
+    if (!Array.isArray(applicationData.applications)) throw new Error("Сервер вернул некорректную очередь заявок.");
+    renderTraineeCaseQueue(caseData.cases);
+    renderAppeals(applicationData.applications, {
+      target: careerContainer,
+      includeAppeals: false,
+      careerHeading: "Заявки на повышение и обзвоны",
+      emptyMessage: "Нет заявок, ожидающих решения."
+    });
+  } catch (error) {
+    container.innerHTML = `<div class="trainee-review-error" role="alert">
+      <strong>Не удалось загрузить очередь проверки</strong>
+      <p>${escapeHtml(error.message)}</p>
+      <button class="btn btn-outline" type="button" data-action="refresh-trainee-cases">Повторить</button>
+    </div>`;
+    careerContainer.innerHTML = `<div class="trainee-review-error" role="alert">
+      <strong>Не удалось загрузить очередь заявок</strong>
+      <p>${escapeHtml(error.message)}</p>
+      <button class="btn btn-outline" type="button" data-action="refresh-trainee-cases">Повторить</button>
+    </div>`;
+    throw error;
+  }
+}
+
+async function reviewTraineeCase(button) {
+  const card = button.closest("[data-trainee-case-user-id]");
+  const comment = $("[data-trainee-review-comment]", card).value.trim();
+  const decision = button.dataset.decision;
+  if (decision === "returned" && comment.length < 4) {
+    notify("Для возврата кейса укажите комментарий не короче 4 знаков.");
+    return;
+  }
+  if (comment.length > 1000) {
+    notify("Комментарий не должен быть длиннее 1000 знаков.");
+    return;
+  }
+  button.disabled = true;
+  try {
+    await api(`/api/trainee-path/cases/${Number(button.dataset.userId)}/review`, {
+      method: "PATCH",
+      body: { decision, comment }
+    });
+    notify(decision === "accepted" ? "Кейс принят." : "Кейс возвращён стажёру на доработку.");
+    await loadTraineeCaseQueue();
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function loadTraineeQuiz() {
+  traineeQuizResult = null;
+  traineeQuizAttempt = await api("/api/trainee-path/quiz/start", { method: "POST", body: {} });
+  traineeQuizAttemptId = traineeQuizAttempt.attemptId;
+  renderTraineeLearningPath(traineePathState, 2);
+}
+
+async function submitTraineeQuiz() {
+  const answers = traineeQuizAttempt?.questions.map((_, index) => {
+    const selected = $(`input[name="trainee-answer-${index}"]:checked`, $("#trainee-quiz-form"));
+    return selected ? Number(selected.value) : -1;
+  }) || [];
+  if (!answers.length || answers.some((answer) => answer < 0)) {
+    notify("Ответьте на каждый вопрос.");
+    return;
+  }
+  traineeQuizResult = await api("/api/trainee-path/quiz/submit", {
+    method: "POST",
+    body: { attemptId: traineeQuizAttemptId, answers }
+  });
+  traineeQuizAttempt = null;
+  await loadTraineePath(traineeQuizResult.passed ? 3 : 2);
+  if (!traineeQuizResult.passed) traineePathStage = 2;
+  renderTraineeLearningPath(traineePathState, traineePathStage);
+}
+
+async function submitTraineeCase() {
+  const selected = $("input[name='trainee-case-decision']:checked", $("#trainee-case-form"));
+  if (!selected) {
+    notify("Выберите решение по кейсу.");
+    return;
+  }
+  await api("/api/trainee-path/case", {
+    method: "POST",
+    body: { decisionIndex: Number(selected.value) }
+  });
+  await loadTraineePath(4);
+  notify("Кейс отправлен наставнику на проверку.");
+}
+
+async function submitTraineePromotion() {
+  const result = await api("/api/trainee-path/promotion", { method: "POST", body: {} });
+  await loadTraineePath(5);
+  notify(result.alreadySubmitted ? "Заявка уже ожидает решения." : "Заявка отправлена руководству.");
+}
+
+async function sendTraineeVideoHeartbeat(video, playing) {
+  const result = await api("/api/trainee-path/video/heartbeat", {
+    method: "POST",
+    body: { currentTime: video.currentTime, playing }
+  });
+  if (result.blockedSeek) seekTraineeVideo(video, result.positionSeconds);
+  video.dataset.maxPosition = String(result.watchedSeconds);
+  const bar = $("#trainee-video-progress-bar");
+  const label = $("#trainee-video-progress-label");
+  const completionButton = $("#trainee-video-complete");
+  const progressCopy = $("#trainee-video-progress-copy");
+  if (bar) bar.style.width = `${result.percent}%`;
+  if (label) label.textContent = `${result.percent}%`;
+  if (completionButton) completionButton.disabled = !result.eligibleToComplete;
+  if (progressCopy) progressCopy.textContent = result.eligibleToComplete
+    ? "Просмотрено достаточно. Нажмите кнопку ниже, чтобы продолжить."
+    : "Засчитывается только последовательный просмотр";
+}
+
+function seekTraineeVideo(video, position) {
+  const target = Math.max(0, Math.min(Number(video.duration) || position, position));
+  video.dataset.expectedSeek = String(target);
+  video.dataset.expectedSeekAt = String(Date.now());
+  video.currentTime = target;
+}
+
+function formatVideoTime(seconds) {
+  const safeSeconds = Math.max(0, Math.floor(Number(seconds) || 0));
+  return `${String(Math.floor(safeSeconds / 60)).padStart(2, "0")}:${String(safeSeconds % 60).padStart(2, "0")}`;
+}
+
+function updateTraineeVideoAudioControls(video) {
+  const button = $("[data-action='toggle-trainee-mute']");
+  if (!button) return;
+  const muted = video.muted || video.volume === 0;
+  button.textContent = muted ? "Включить звук" : "Выключить звук";
+  button.setAttribute("aria-pressed", String(muted));
+}
+
+async function confirmTraineeVideo() {
+  const result = await api("/api/trainee-path/video/complete", { method: "POST", body: {} });
+  if (!result.completed) throw new Error("Сервер не подтвердил просмотр видео.");
+  await loadTraineePath(2);
+  traineePathStage = 2;
+  notify("Просмотр подтверждён. Открыт этап вопросов.");
+}
+
+function bindTraineeVideo() {
+  clearInterval(traineeVideoHeartbeatTimer);
+  const video = $("#trainee-video");
+  if (!video) return;
+  video.dataset.started = "false";
+  video.dataset.maxPosition = String(traineePathState.videoPositionSeconds || 0);
+  video.volume = 1;
+  video.muted = false;
+  video.dataset.lastVolume = "1";
+  const volumeControl = $("#trainee-video-volume");
+  if (volumeControl) {
+    volumeControl.value = "100";
+    volumeControl.addEventListener("input", () => {
+      const volume = Number(volumeControl.value) / 100;
+      if (volume > 0) video.dataset.lastVolume = String(volume);
+      video.volume = volume;
+      video.muted = volume === 0;
+    });
+  }
+  video.addEventListener("volumechange", () => updateTraineeVideoAudioControls(video));
+  updateTraineeVideoAudioControls(video);
+  video.addEventListener("loadedmetadata", () => {
+    seekTraineeVideo(video, Number(video.dataset.maxPosition));
+  }, { once: true });
+  video.addEventListener("play", async () => {
+    if (video.dataset.started === "true") {
+      const button = $("[data-action='toggle-trainee-video']");
+      if (button) button.textContent = "Пауза";
+      return;
+    }
+    video.pause();
+    try {
+      const start = await api("/api/trainee-path/video/start", { method: "POST", body: {} });
+      if (start.completed) {
+        const completionButton = $("#trainee-video-complete");
+        if (completionButton) completionButton.disabled = false;
+        return;
+      }
+      seekTraineeVideo(video, start.positionSeconds);
+      video.dataset.started = "true";
+      await video.play();
+      traineeVideoHeartbeatTimer = window.setInterval(() => {
+        if (!video.paused && !video.ended) {
+          sendTraineeVideoHeartbeat(video, true).catch((error) => notify(error.message));
+        }
+      }, 5000);
+    } catch (error) {
+      notify(error.message);
+    }
+  });
+  video.addEventListener("seeking", () => {
+    const expected = video.dataset.expectedSeek;
+    const expectedAt = Number(video.dataset.expectedSeekAt || 0);
+    if (expected !== undefined && Date.now() - expectedAt <= 1500 &&
+        Math.abs(video.currentTime - Number(expected)) <= 1.5) {
+      delete video.dataset.expectedSeek;
+      delete video.dataset.expectedSeekAt;
+      video.dataset.lastPlaybackPosition = String(video.currentTime);
+      return;
+    }
+    delete video.dataset.expectedSeek;
+    delete video.dataset.expectedSeekAt;
+    const lastPosition = Number(video.dataset.lastPlaybackPosition || 0);
+    if (video.currentTime > lastPosition + 1.5 || lastPosition - video.currentTime > 15.5) {
+      seekTraineeVideo(video, lastPosition);
+      notify("Можно отматывать только кнопкой на 15 секунд назад; перемотка вперёд недоступна.");
+      return;
+    }
+    video.dataset.lastPlaybackPosition = String(video.currentTime);
+  });
+  video.addEventListener("timeupdate", () => {
+    video.dataset.lastPlaybackPosition = String(video.currentTime);
+    const timeLabel = $("#trainee-video-time");
+    const playButton = $("[data-action='toggle-trainee-video']");
+    if (timeLabel) timeLabel.textContent = formatVideoTime(video.currentTime);
+    if (playButton) playButton.textContent = video.paused ? "Воспроизвести" : "Пауза";
+  });
+  video.addEventListener("pause", () => {
+    const button = $("[data-action='toggle-trainee-video']");
+    if (button) button.textContent = "Воспроизвести";
+    if (video.dataset.started === "true" && !video.ended) {
+      sendTraineeVideoHeartbeat(video, false).catch((error) => notify(error.message));
+    }
+  });
+  video.addEventListener("ended", () => {
+    sendTraineeVideoHeartbeat(video, true).catch((error) => notify(error.message));
+  });
+}
+
+async function openTraineeTests() {
+  await navigate("tests");
+  window.history.replaceState(null, "", viewPaths.tests);
 }
 
 function careerPathTaskMarkup(task, index) {
@@ -886,6 +1450,10 @@ async function answerCareerInterviewOffer(button) {
 
 async function loadCareerPath({ showIntro = true } = {}) {
   if (!Object.hasOwn(promotionPracticeRanks, currentUser.role)) return;
+  if (currentUser.role === "Стажер КА") {
+    await loadTraineePath();
+    return;
+  }
   let data = await api("/api/career-path");
   if (!data.started) {
     await api("/api/career-path/start", { method: "POST", body: {} });
@@ -1617,9 +2185,17 @@ function isOlderThanDay(timestamp) {
   return Number.isFinite(time) && Date.now() - time >= 24 * 60 * 60 * 1000;
 }
 
-function renderAppeals(applications) {
-  const appeals = applications.filter((item) => ["citizen_help", "citizen_complaint"].includes(item.type));
-  const careerApplications = applications.filter((item) =>
+function renderAppeals(applications, {
+  target = $("#appealsList"),
+  includeAppeals = true,
+  includeCareer = true,
+  careerHeading = "Заявки на повышение",
+  emptyMessage = "Обращений пока нет."
+} = {}) {
+  const appeals = includeAppeals
+    ? applications.filter((item) => ["citizen_help", "citizen_complaint"].includes(item.type))
+    : [];
+  const careerApplications = includeCareer ? applications.filter((item) =>
     item.type === "exam" && ["Стажер КА", "Юрист"].includes(item.stage_role) &&
     (Number(item.user_id) === Number(currentUser.id) || item.promotion_data?.practiceSubmittedAt))
     .sort((left, right) => {
@@ -1636,7 +2212,7 @@ function renderAppeals(applications) {
         return item.status === "pending" ? 4 : 5;
       };
       return priority(left) - priority(right);
-    });
+    }) : [];
   const archivedAppeals = new Set(appeals
     .filter((item) => (item.status === "approved" || item.completed_at) &&
       isOlderThanDay(item.reviewed_at || item.completed_at))
@@ -1754,7 +2330,7 @@ function renderAppeals(applications) {
     const interviewCards = careerApplications
       .map((item, index) => !archivedCareerApplications.has(Number(item.id)) && interviewIds.has(Number(item.id)) ? promotionCards[index] : "")
       .filter(Boolean);
-    sections.push(`<div class="appeal-list-section"><h3>Заявки на повышение</h3>
+    sections.push(`<div class="appeal-list-section"><h3>${escapeHtml(careerHeading)}</h3>
       <div class="career-application-columns">
         <section class="appeal-list-section"><h3>Тесты и практики</h3>${testCards.join("") || emptyState("Нет заявок по тестам.")}</section>
         <section class="appeal-list-section"><h3>Ждут или проходят обзвон</h3>${interviewCards.join("") || emptyState("Нет активных заявок на обзвон.")}</section>
@@ -1777,12 +2353,12 @@ function renderAppeals(applications) {
   if (archiveCards.length) {
     sections.push(`<div class="appeal-list-section"><h3>Архив</h3>${archiveCards.join("")}</div>`);
   }
-  $("#appealsList").innerHTML = sections.length ? sections.join("") : emptyState("Обращений и заявок на повышение пока нет.");
+  target.innerHTML = sections.length ? sections.join("") : emptyState(emptyMessage);
 }
 
 async function loadAppeals() {
   const data = await api("/api/applications");
-  renderAppeals(data.applications || []);
+  renderAppeals(data.applications || [], { includeCareer: false });
   if (currentUser.role === "Гражданин") {
     const ranking = await api("/api/attorneys?period=all");
     const attorneys = ranking.attorneys || [];
@@ -2230,11 +2806,23 @@ function renderExamHistory(exams) {
 }
 
 async function loadTests() {
+  if (currentUser.role === "Стажер КА") {
+    const progress = await api("/api/exams/law-progress");
+    renderLawExamButtons(progress);
+    $("#exam-history-list").innerHTML = "";
+    $("#exam-history-summary").textContent = "";
+    $("#exam-latest-result").classList.add("hidden");
+    $("#law-promotion-report").classList.add("hidden");
+    $("#law-career-application-status").classList.add("hidden");
+    $("#request-promotion-from-tests").classList.add("hidden");
+    $("#interview-actions").classList.add("hidden");
+    return;
+  }
   const practicePromise = promotionPracticeRanks[currentUser.role]
     ? api("/api/promotion-practice")
     : Promise.resolve(null);
   const [applications, history, progress, practice] = await Promise.all([
-    api("/api/applications"),
+    api("/api/applications?career=1"),
     api("/api/exams/history"),
     api("/api/exams/law-progress"),
     practicePromise
@@ -2413,7 +3001,9 @@ function renderLawExamButtons(progress) {
     ? "Сначала изучите законодательство в разделе «Мой путь» и отметьте выполнение шага."
     : remaining.length
     ? `Сдано ${passed.size} из 3. Тесты открываются по порядку. Осталось: ${remaining.join(", ")}.`
-    : "Все три теста сданы. Выполните базовые AI Case и практику; после этого портал предложит подать заявку.";
+    : currentUser.role === "Стажер КА"
+      ? "Все три теста сданы. Вернитесь в маршрут обучения, чтобы перейти к IC-кейсу."
+      : "Все три теста сданы. Выполните базовые AI Case и практику; после этого портал предложит подать заявку.";
 }
 
 async function startExam(subject = "") {
@@ -2570,7 +3160,7 @@ async function reviewCareerInterview(button) {
   const warnings = [result.webhookWarning && `Webhook: ${result.webhookWarning}`,
     result.roleSyncWarning && `Синхронизация Discord: ${result.roleSyncWarning}`].filter(Boolean);
   notify(warnings.length ? `${label} ${warnings.join(" ")}` : label);
-  await loadAppeals();
+  await loadTraineeCaseQueue();
 }
 
 async function reviewCareerPromotion(button) {
@@ -2609,7 +3199,7 @@ async function reviewCareerPromotion(button) {
     status === "approved" ? "Повышение одобрено." : "Заявка отклонена.",
     ...warnings.map((warning) => `Предупреждение Discord: ${warning}`)
   ].join(" "));
-  await loadAppeals();
+  await loadTraineeCaseQueue();
 }
 
 const rpPracticeLevelNames = {
@@ -3387,8 +3977,11 @@ async function copyMemo() {
 }
 
 async function loadAwards() {
-  const status = await api("/api/discord/status");
-  const data = status.linked ? await api("/api/profile") : { awards: [], achievements: [] };
+  const [status, data] = await Promise.all([
+    api("/api/discord/status"),
+    api("/api/profile")
+  ]);
+  renderMemberProfileForm(data);
   const awards = (data.awards || []).map((award) => ({
     title: award.title,
     description: award.description || "Награда Коллегии",
@@ -3411,6 +4004,61 @@ async function loadAwards() {
     </article>`
   ).join("") : emptyState("Наград и достижений пока нет.");
   await loadDiscordSettings(status);
+}
+
+function renderMemberProfileForm(data) {
+  const profile = data.profile || {};
+  const memberRole = profile.role || currentUser.role || "";
+  $("#member-profile-name").value = profile.character_full_name || "";
+  $("#member-profile-passport").value = profile.passport_number || "";
+  $("#member-profile-position").value = memberRole;
+  $("#member-profile-phone").value = profile.phone_number || "";
+  $("#member-profile-discord-email").value = profile.discord_email || "";
+  $("#member-profile-forum-url").value = profile.forum_profile_url || "";
+  const complete = Boolean(data.memberProfileComplete);
+  memberProfileComplete = complete;
+  $("#member-profile-notice").classList.toggle("hidden", complete);
+  $("#member-profile-status").textContent = complete
+    ? "Профиль заполнен. Данные можно изменить и сохранить снова."
+    : "Заполните все поля, чтобы отправлять отчёты.";
+  updateActivityReportProfileGate(complete);
+}
+
+async function saveMemberProfile() {
+  const form = $("#member-profile-form");
+  if (!form.reportValidity()) return;
+  const memberProfile = {
+    characterFullName: $("#member-profile-name").value.trim(),
+    passportNumber: $("#member-profile-passport").value.trim(),
+    position: currentUser.role,
+    phone: $("#member-profile-phone").value.trim(),
+    discordEmail: $("#member-profile-discord-email").value.trim(),
+    forumProfileUrl: $("#member-profile-forum-url").value.trim()
+  };
+  const result = await api("/api/profile", { method: "PATCH", body: { memberProfile } });
+  const complete = Boolean(result.memberProfileComplete);
+  memberProfileComplete = complete;
+  $("#member-profile-notice").classList.toggle("hidden", complete);
+  $("#member-profile-status").textContent = complete
+    ? "Данные профиля сохранены. Теперь можно отправлять отчёты."
+    : "Сохраните все обязательные данные профиля.";
+  updateActivityReportProfileGate(complete);
+  notify("Данные профиля сохранены. Их можно изменить в любой момент.");
+}
+
+function updateActivityReportProfileGate(isComplete) {
+  memberProfileComplete = Boolean(isComplete);
+  const profileBadge = $("#profile-required-badge");
+  const restriction = $("#member-profile-report-restriction");
+  const submitButton = $("#activity-report-form button[type='submit']");
+  const roleRestriction = $("#activity-report-restriction");
+  const roleRestricted = currentUser?.role === "Юрист";
+  const form = $("#activity-report-form");
+  if (profileBadge) profileBadge.classList.toggle("hidden", memberProfileComplete);
+  if (restriction) restriction.classList.toggle("hidden", memberProfileComplete);
+  if (roleRestriction) roleRestriction.classList.toggle("hidden", !memberProfileComplete || !roleRestricted);
+  if (form) form.classList.toggle("hidden", !memberProfileComplete || roleRestricted);
+  if (submitButton) submitButton.disabled = !memberProfileComplete || roleRestricted;
 }
 
 function renderDiscordPreferenceButton() {
@@ -3517,12 +4165,14 @@ async function loadRating() {
 }
 
 async function loadAudit() {
-  const [memberData, reprimandData] = await Promise.all([
-    api("/api/members"),
+  const [auditData, reprimandData] = await Promise.all([
+    api("/api/personnel-audits"),
     api("/api/reprimands")
   ]);
-  const members = memberData.members || [];
+  const members = auditData.members || [];
   const reprimands = reprimandData.reprimands || [];
+  auditWeekStart = auditData.weekStart || "";
+  auditEvents = auditData.events || [];
   $("#audit-test-notifications").classList.toggle("hidden", currentUser.username !== "yyte");
   auditMembers = members;
   auditReprimandCounts = new Map();
@@ -3532,54 +4182,349 @@ async function loadAudit() {
   $("#reprimand-member").innerHTML = `<option value="">Выберите сотрудника</option>${members
     .filter((member) => member.status === "active" && member.role !== "Гражданин" &&
       Number(member.id) !== Number(currentUser.id) &&
-      (currentUser.hasFullGkaAccess || (member.role !== "ГКА" && !member.hasFullGkaAccess)))
+      !["ГКА", "ЗГКА"].includes(member.role))
     .map((member) => `<option value="${Number(member.id)}">${escapeHtml(member.display_name)} · ${escapeHtml(member.role)}</option>`).join("")}`;
+  const pendingAuditIds = new Set(members
+    .filter((member) => member.audit_status === "pending")
+    .map((member) => Number(member.audit_id)));
+  auditSelectedIds = new Set([...auditSelectedIds].filter((id) => pendingAuditIds.has(id)));
+  if (auditDrawerUserId !== null && !members.some((member) => Number(member.id) === auditDrawerUserId)) {
+    closeAuditDrawer();
+  }
   renderAuditMembers();
+  renderAuditEvents();
+  if (auditDrawerUserId !== null) openAuditDrawer(auditDrawerUserId);
 }
 
 function renderAuditMembers() {
   const search = $("#audit-search").value.trim().toLocaleLowerCase("ru");
   const statusLabels = { active: "Активен", pending: "Ожидает одобрения", suspended: "Приостановлен" };
+  const needsReview = $("#audit-needs-review").checked;
+  const pendingOnly = $("#audit-pending-review").checked;
+  const now = Date.now();
+  const matchesGroup = (member) => {
+    if (auditGroup === "leadership") return ["ГКА", "ЗГКА"].includes(member.role);
+    if (auditGroup === "senior") return member.role === "Ст.Адвокат";
+    if (auditGroup === "attorneys") return member.role === "Адвокат";
+    if (auditGroup === "trainees") return ["Стажер КА", "Юрист"].includes(member.role);
+    if (auditGroup === "technical") return member.role === "Технический состав";
+    return true;
+  };
+  const matchesAuditAge = (member) => {
+    if (!needsReview) return true;
+    const lastAudit = member.last_audit_at
+      ? Date.parse(`${member.last_audit_at.replace(" ", "T")}Z`)
+      : 0;
+    return !lastAudit || now - lastAudit > 7 * 24 * 60 * 60 * 1000;
+  };
   const members = auditMembers.filter((member) => [
     member.display_name,
     member.username,
+    `#${Number(member.id)}`,
+    String(Number(member.id)),
     member.role,
     member.status,
-    statusLabels[member.status] || ""
-  ].join(" ").toLocaleLowerCase("ru").includes(search));
-  $("#audit-member-count").textContent = search
-    ? `Найдено ${members.length} из ${auditMembers.length}`
-    : `Всего аккаунтов: ${auditMembers.length}`;
-  $("#auditTableBody").innerHTML = members.length ? members.map((member) => {
-    const canManageAccount = managerRoles.includes(currentUser.role) &&
-      (member.role !== "ГКА" || currentUser.role === "ГКА" || currentUser.hasFullGkaAccess);
-    const canIssueRecovery = (currentUser.role === "ГКА" || currentUser.hasFullGkaAccess) &&
-      Number(member.id) !== Number(currentUser.id);
-    const memberRoles = Number(member.id) === 43
-      ? roles
-      : roles.filter((role) => role !== "Губернатор");
-    return `<tr>
-      <td>${escapeHtml(member.display_name)}<br><span class="text-muted">#${Number(member.id)} · логин: ${escapeHtml(member.username)}</span></td>
-      <td>${escapeHtml(displayRole(member))}<br>${statusBadge(member.status)}</td>
-      <td>${auditReprimandCounts.get(Number(member.id)) || 0}</td>
-      <td>${Number(member.document_count || 0)}</td>
-      <td>${Number(member.lawsuit_count || 0)}</td>
-      <td>${canManageAccount && Number(member.id) !== Number(currentUser.id) ? `<div class="member-controls">
-        ${member.role !== "Гражданин" ? `
-          <select class="input" data-member-role="${Number(member.id)}" data-original-role="${escapeHtml(member.role)}" aria-label="Должность: ${escapeHtml(member.display_name)}">
+    statusLabels[member.status] || "",
+    member.vacation_until ? `отпуск до ${member.vacation_until}` : ""
+  ].join(" ").toLocaleLowerCase("ru").includes(search) &&
+    matchesGroup(member) && matchesAuditAge(member) &&
+    (!pendingOnly || member.audit_status === "pending"));
+  const roleOrder = { "Губернатор": 0, "ГКА": 1, "ЗГКА": 2, "Ст.Адвокат": 3, "Адвокат": 4, "Юрист": 5, "Стажер КА": 6 };
+  const sortBy = $("#audit-sort").value;
+  members.sort((left, right) => {
+    if (sortBy === "score") return Number(right.score) - Number(left.score);
+    if (sortBy === "name") return left.display_name.localeCompare(right.display_name, "ru");
+    if (sortBy === "position") return (roleOrder[left.role] ?? 99) - (roleOrder[right.role] ?? 99) ||
+      left.display_name.localeCompare(right.display_name, "ru");
+    return Number(left.score) - Number(right.score);
+  });
+  const pageSize = Number($("#audit-page-size").value) || 10;
+  const pageCount = Math.max(1, Math.ceil(members.length / pageSize));
+  auditPage = Math.min(auditPage, pageCount - 1);
+  const pageMembers = members.slice(auditPage * pageSize, (auditPage + 1) * pageSize);
+  $("#audit-member-count").textContent =
+    `${members.length} из ${auditMembers.length} сотрудников · неделя с ${auditWeekStart || "—"}`;
+  $("#audit-page-label").textContent = members.length ? `${auditPage + 1} / ${pageCount}` : "0 / 0";
+  $$("[data-action='audit-page']").forEach((button) => {
+    button.disabled = button.dataset.offset === "-1" ? auditPage === 0 : auditPage >= pageCount - 1;
+  });
+  $("#audit-bulk-toolbar").classList.toggle("hidden", auditSelectedIds.size === 0);
+  $("#audit-selected-count").textContent = `Выбрано: ${auditSelectedIds.size}`;
+  $("#auditTableBody").innerHTML = pageMembers.length ? pageMembers.map((member) => {
+    const hasPendingAudit = member.audit_status === "pending" && Number(member.audit_id) > 0;
+    const checked = hasPendingAudit && auditSelectedIds.has(Number(member.audit_id));
+    const score = Math.max(0, Math.min(100, Number(member.score) || 0));
+    return `<tr data-audit-open="${Number(member.id)}" tabindex="0">
+        <td><input type="checkbox" data-audit-select="${Number(member.audit_id)}"
+          aria-label="Выбрать аудит ${escapeHtml(member.display_name)}"
+          ${hasPendingAudit ? "" : "disabled"} ${checked ? "checked" : ""}></td>
+        <td><strong>${escapeHtml(member.display_name)}</strong><br><span class="text-muted">#${Number(member.id)} · ${escapeHtml(member.username)}</span></td>
+        <td>${escapeHtml(displayRole(member))}<br>${member.vacation_until
+          ? `<span class="audit-vacation-badge">Отпуск до ${escapeHtml(displayDate(member.vacation_until))}</span>`
+          : statusBadge(member.status)}</td>
+        <td>${["ГКА", "ЗГКА"].includes(member.role) ? "—" : auditReprimandCounts.get(Number(member.id)) || 0}</td>
+        <td>${Number(member.week_documents || 0)}</td>
+        <td>${Number(member.week_lawsuits || 0)}</td>
+        <td class="audit-score-cell"><strong>${score}</strong><div class="audit-score-track" style="--audit-score:${score}%"><span></span></div></td>
+        <td><span class="audit-recommendation" data-decision="${escapeHtml(member.recommendation)}">${escapeHtml(member.recommendation)}</span>
+          ${member.audit_status === "approved" ? `<br><small class="text-muted">Утверждено</small>` : ""}</td>
+    </tr>`;
+  }).join("") : `<tr><td colspan="8">${emptyState(auditMembers.length
+    ? "Нет сотрудников по выбранным фильтрам."
+    : "Состав коллегии пуст.")}</td></tr>`;
+}
+
+function renderAuditEvents() {
+  const eventLabels = {
+    auto_audit: "Запущен автоаудит",
+    decision_edited: "Изменено решение",
+    decision_approved: "Решение утверждено",
+    week_reset: "Ожидающее решение сброшено новой неделей",
+    reprimand_issued: "Оформлен выговор",
+    dismissed: "Аккаунт уволен",
+    mass_dismissed: "Массовое удаление аккаунта",
+    suspended: "Доступ приостановлен",
+    reinstated: "Доступ восстановлен",
+    role_changed: "Изменена должность",
+    recovery_code_issued: "Выдан код восстановления",
+    vacation_started: "Оформлен отпуск",
+    vacation_updated: "Изменён срок отпуска",
+    vacation_ended: "Отпуск завершён",
+    member_profile_updated: "Обновлены данные сотрудника",
+    new_week: "Начата новая неделя"
+  };
+  $("#audit-event-list").innerHTML = auditEvents.length
+    ? auditEvents.slice(0, 20).map((event) => `<article class="audit-event-item">
+      <strong>${escapeHtml(event.actor_name || "Удалённый пользователь")} · ${escapeHtml(eventLabels[event.event_type] || event.event_type)}</strong>
+      <time>${escapeHtml(event.created_at || "")}</time>
+      <p>${escapeHtml(event.target_name ? `Сотрудник: ${event.target_name}. ` : "")}${escapeHtml(event.decision || "")}
+        ${event.score === null ? "" : ` · балл ${Number(event.score)}`}
+        ${event.comment ? ` · ${escapeHtml(event.comment)}` : ""}</p>
+    </article>`).join("")
+    : emptyState("Записи появятся после запуска автоаудита или сохранения решения.");
+}
+
+function openAuditDrawer(userId) {
+  const member = auditMembers.find((item) => Number(item.id) === Number(userId));
+  if (!member) return;
+  auditDrawerUserId = Number(member.id);
+  const protectedLeadership = ["ГКА", "ЗГКА"].includes(member.role);
+  auditDraft = {
+    decision: protectedLeadership && ["Предупреждение", "Выговор", "Уволить"].includes(member.recommendation)
+      ? "Оставить"
+      : member.recommendation || "Оставить",
+    comment: member.audit_comment || "",
+    criteria: {
+      discipline: Number(member.criteria?.discipline) || 3,
+      activity: Number(member.criteria?.activity) || 3,
+      documents: Number(member.criteria?.documents) || 3,
+      rpQuality: Number(member.criteria?.rpQuality) || 3
+    }
+  };
+  const drawer = $("#audit-drawer");
+  drawer.classList.remove("hidden");
+  drawer.setAttribute("aria-hidden", "false");
+  document.body.classList.add("audit-drawer-open");
+  renderAuditDrawer(member);
+  drawer.querySelector(".audit-drawer-close")?.focus();
+}
+
+function renderAuditDrawer(member) {
+  const score = Math.max(0, Math.min(100, Number(member.score) || 0));
+  const auditId = Number(member.audit_id) || 0;
+  const hasAudit = auditId > 0;
+  const approved = member.audit_status === "approved";
+  const isSelf = Number(member.id) === Number(currentUser.id);
+  const protectedLeadership = ["ГКА", "ЗГКА"].includes(member.role);
+  const canManageAccount = managerRoles.includes(currentUser.role) &&
+    (member.role !== "ГКА" || currentUser.role === "ГКА" || currentUser.hasFullGkaAccess);
+  const canIssueRecovery = (currentUser.role === "ГКА" || currentUser.hasFullGkaAccess) && !isSelf;
+  const memberRoles = Number(member.id) === 43
+    ? roles
+    : roles.filter((role) => role !== "Губернатор");
+  const recommendations = protectedLeadership
+    ? ["К повышению", "Оставить"]
+    : ["К повышению", "Оставить", "Предупреждение", "Выговор", "Уволить"];
+  const criteria = [
+    ["discipline", "Дисциплина"],
+    ["activity", "Активность"],
+    ["documents", "Документооборот"],
+    ["rpQuality", "Качество RP"]
+  ];
+  const criteriaMarkup = criteria.map(([key, title]) => `<div class="audit-criteria-row">
+    <strong>${title}</strong>
+    <div class="audit-criteria-options" role="group" aria-label="${title}, от 1 до 5">
+      ${[1, 2, 3, 4, 5].map((value) => `<button class="audit-criterion-button${auditDraft.criteria[key] === value ? " is-selected" : ""}"
+        type="button" data-action="audit-set-criterion" data-criterion="${key}" data-value="${value}"
+        aria-pressed="${auditDraft.criteria[key] === value}"
+        ${approved || isSelf ? "disabled" : ""}>${value}</button>`).join("")}
+    </div>
+  </div>`).join("");
+  const scoreHistoryLabel = member.last_audit_at
+    ? `Последний аудит: ${escapeHtml(member.last_audit_at)}`
+    : "Аудит ранее не проводился";
+  $("#audit-drawer-content").innerHTML = `
+    <header class="audit-drawer-header">
+      <div class="audit-score-ring" style="--audit-score:${score}%"><strong>${score}</strong></div>
+      <div>
+        <h3 id="audit-drawer-title">${escapeHtml(member.display_name)}</h3>
+        <p class="audit-drawer-meta">#${Number(member.id)} · ${escapeHtml(member.username)} · ${escapeHtml(displayRole(member))}</p>
+        <p class="audit-drawer-meta">${escapeHtml(scoreHistoryLabel)}</p>
+      </div>
+    </header>
+    <div class="audit-drawer-stats" aria-label="Показатели недели">
+      <div><strong>${Number(member.week_documents || 0)}</strong><small>ДОКУМЕНТЫ</small></div>
+      <div><strong>${Number(member.week_lawsuits || 0)}</strong><small>ИСКИ</small></div>
+      <div><strong>${Number(member.week_calls || 0)}</strong><small>ВЫЗОВЫ</small></div>
+      <div><strong>${protectedLeadership ? "—" : Number(member.week_reprimands || 0)}</strong><small>ВЫГОВОРЫ</small></div>
+    </div>
+    <div class="audit-drawer-score-track" style="--audit-score:${score}%"><span></span></div>
+    <section class="audit-drawer-section">
+      <h4>Рекомендованное решение: <span class="audit-recommendation" data-decision="${escapeHtml(member.recommendation)}">${escapeHtml(member.recommendation)}</span></h4>
+      ${hasAudit ? `<div class="audit-decision-options" role="group" aria-label="Выберите решение">
+        ${recommendations.map((decision) => `<button class="audit-decision-button${auditDraft.decision === decision ? " is-selected" : ""}"
+          type="button" data-action="audit-set-decision" data-decision="${decision}"
+          ${approved || isSelf ? "disabled" : ""}>${decision}</button>`).join("")}
+      </div>
+      <label class="audit-criteria-row">Комментарий
+        <textarea id="audit-review-comment" class="input" maxlength="1000" ${approved || isSelf ? "disabled" : ""}>${escapeHtml(auditDraft.comment)}</textarea>
+      </label>
+      <div><h4>Ручная оценка</h4>${criteriaMarkup}</div>
+      <div class="audit-drawer-actions">
+        ${approved ? `<span class="audit-stamp">РЕШЕНИЕ УТВЕРЖДЕНО</span>`
+          : isSelf ? `<p class="text-muted">Нельзя применять кадровое решение к самому себе.</p>`
+            : `<button class="btn" type="button" data-action="save-personnel-audit" data-id="${auditId}">Сохранить</button>
+              <button class="btn btn-gold" type="button" data-action="approve-personnel-audit" data-id="${auditId}">Утвердить решение</button>`}
+      </div>`
+        : `<p class="text-muted">Сначала запустите автоаудит недели — тогда появятся редактируемое решение и журнал.</p>`}
+    </section>
+    <section class="audit-drawer-section">
+      <h4>Управление аккаунтом</h4>
+      <p>${member.vacation_until
+        ? `<span class="audit-vacation-badge">В отпуске до ${escapeHtml(displayDate(member.vacation_until))} · снятие в 00:00 МСК</span>`
+        : statusBadge(member.status)}
+        <span class="audit-drawer-meta">${escapeHtml(member.email || "Email не указан")}</span></p>
+      ${canManageAccount && !isSelf ? `<div class="member-controls">
+        ${member.role !== "Гражданин" ? `<label class="audit-sort-label">Должность
+          <select class="input" data-member-role="${Number(member.id)}" data-original-role="${escapeHtml(member.role)}">
             ${memberRoles.map((role) => `<option value="${escapeHtml(role)}"${role === member.role ? " selected" : ""}>${escapeHtml(role === "Губернатор" ? "Уборшик" : role)}</option>`).join("")}
-          </select>
-          <button class="btn" type="button" data-action="update-member-role" data-id="${Number(member.id)}" disabled>Сохранить</button>
+          </select></label>
+          <button class="btn" type="button" data-action="update-member-role" data-id="${Number(member.id)}" disabled>Сохранить должность</button>
           <button class="btn" type="button" data-action="update-member-status" data-id="${Number(member.id)}" data-status="${member.status === "active" ? "suspended" : "active"}">${member.status === "pending" ? "Одобрить" : member.status === "suspended" ? "Восстановить" : "Приостановить"}</button>` : ""}
         ${Number(member.id) !== 43 || currentUser.hasFullGkaAccess
-          ? `<button class="btn" type="button" data-action="dismiss-member" data-id="${Number(member.id)}">${member.role === "Гражданин" ? "Удалить гражданина" : "Уволить и удалить"}</button>`
-          : ""}
-        ${canIssueRecovery
-          ? `<button class="btn" type="button" data-action="reset-member-password" data-id="${Number(member.id)}">Выдать код восстановления</button>`
-          : ""}
-      </div>` : "—"}</td>
-    </tr>`;
-  }).join("") : `<tr><td colspan="6">${emptyState(search ? "Совпадений не найдено." : "Состав коллегии пуст.")}</td></tr>`;
+          ? `<button class="btn audit-destructive" type="button" data-action="dismiss-member" data-id="${Number(member.id)}">${member.role === "Гражданин" ? "Удалить гражданина" : "Уволить и удалить"}</button>` : ""}
+        ${canIssueRecovery ? `<button class="btn" type="button" data-action="reset-member-password" data-id="${Number(member.id)}">Выдать код восстановления</button>` : ""}
+        ${member.status === "active" && member.role !== "Гражданин" ? `<div class="audit-vacation-controls">
+          <label>Дата возвращения (00:00 МСК)
+            <input class="input" type="date" id="member-vacation-until" min="${nextMoscowDate()}"
+              value="${escapeHtml(member.vacation_until || "")}">
+          </label>
+          <button class="btn" type="button" data-action="send-member-on-vacation" data-id="${Number(member.id)}">
+            ${member.vacation_until ? "Изменить срок отпуска" : "Отправить в отпуск"}
+          </button>
+        </div>` : ""}
+      </div>` : `<p class="text-muted">Для этой учётной записи нет доступных вам служебных действий.</p>`}
+    </section>
+    ${!isSelf && member.status === "active" && !protectedLeadership ? `<section class="audit-drawer-section">
+      <h4>Оформить выговор</h4>
+      <div class="audit-reprimand-slot"></div>
+    </section>` : ""}
+    ${auditEvents.filter((event) => Number(event.target_user_id) === Number(member.id)).length
+      ? `<section class="audit-drawer-section"><h4>История решений</h4>
+        ${auditEvents.filter((event) => Number(event.target_user_id) === Number(member.id)).slice(0, 10).map((event) =>
+        `<p class="audit-drawer-meta">${escapeHtml(event.created_at)} · ${escapeHtml(event.actor_name || "Удалённый пользователь")} · ${escapeHtml(event.decision || event.event_type)}${event.comment ? ` · ${escapeHtml(event.comment)}` : ""}</p>`
+        ).join("")}</section>` : ""}
+  `;
+  const reprimandForm = $("#reprimand-form");
+  const reprimandSlot = $(".audit-reprimand-slot");
+  if (reprimandForm && reprimandSlot) {
+    reprimandSlot.append(reprimandForm);
+    const reprimandSelect = $("#reprimand-member");
+    if ([...reprimandSelect.options].some((option) => Number(option.value) === Number(member.id))) {
+        reprimandSelect.value = String(member.id);
+    }
+  }
+}
+
+function closeAuditDrawer() {
+  const reprimandForm = $("#reprimand-form");
+  const staging = $("#audit-reprimand-staging");
+  if (reprimandForm && staging) staging.append(reprimandForm);
+  const drawer = $("#audit-drawer");
+  drawer.classList.add("hidden");
+  drawer.setAttribute("aria-hidden", "true");
+  document.body.classList.remove("audit-drawer-open");
+  auditDrawerUserId = null;
+  auditDraft = null;
+}
+
+async function savePersonnelAuditDraft() {
+  const member = auditMembers.find((item) => Number(item.id) === Number(auditDrawerUserId));
+  if (!member?.audit_id || !auditDraft) throw new Error("Сначала запустите автоаудит недели.");
+  const result = await api(`/api/personnel-audits/${Number(member.audit_id)}`, {
+    method: "PATCH",
+    body: {
+      version: Number(member.audit_version),
+      decision: auditDraft.decision,
+      comment: auditDraft.comment,
+      criteria: auditDraft.criteria
+    }
+  });
+  member.audit_version = result.version;
+  member.audit_comment = auditDraft.comment;
+  member.criteria = { ...auditDraft.criteria };
+  member.recommendation = auditDraft.decision;
+  notify("Решение сохранено и записано в журнал.");
+  await loadAudit();
+}
+
+async function approvePersonnelAuditDecision() {
+  const member = auditMembers.find((item) => Number(item.id) === Number(auditDrawerUserId));
+  if (!member?.audit_id || !auditDraft) throw new Error("Сначала запустите автоаудит недели.");
+  if (Number(member.id) === Number(currentUser.id)) throw new Error("Нельзя применять кадровое решение к самому себе.");
+  const saved = await api(`/api/personnel-audits/${Number(member.audit_id)}`, {
+    method: "PATCH",
+    body: {
+      version: Number(member.audit_version),
+      decision: auditDraft.decision,
+      comment: auditDraft.comment,
+      criteria: auditDraft.criteria
+    }
+  });
+  await api(`/api/personnel-audits/${Number(member.audit_id)}/approve`, {
+    method: "POST",
+    body: { version: saved.version }
+  });
+  notify("Решение утверждено и внесено в журнал кадрового аудита.");
+  await loadAudit();
+}
+
+async function approvePersonnelAuditBatch() {
+  const selected = auditMembers.filter((member) => auditSelectedIds.has(Number(member.audit_id)));
+  if (!selected.length) throw new Error("Выберите ожидающие решения.");
+  if (!window.confirm(`Утвердить выбранные решения (${selected.length})? Выговоры и увольнения будут пропущены для ручного рассмотрения.`)) return;
+  const result = await api("/api/personnel-audits/approve", {
+    method: "POST",
+    body: {
+      audits: selected.map((member) => ({
+        id: Number(member.audit_id),
+        version: Number(member.audit_version)
+      }))
+    }
+  });
+  auditSelectedIds.clear();
+  const skippedCount = (result.skipped || []).length;
+  notify(`Утверждено: ${result.approved.length}. Пропущено: ${skippedCount}${skippedCount
+    ? ` (${result.skipped.map((item) => item.reason).join(" ")})`
+    : ""}`);
+  await loadAudit();
+}
+
+async function runPersonnelAutoAudit() {
+  if (!window.confirm("Рассчитать недельные баллы всем активным сотрудникам и отправить решения на утверждение?")) return;
+  const result = await api("/api/personnel-audits/auto", { method: "POST", body: {} });
+  notify(`Автоаудит завершён: ${result.processed} из ${result.processed + result.skippedApproved} записей отправлено на утверждение.`);
+  await loadAudit();
 }
 
 async function loadGiveaway() {
@@ -3593,6 +4538,18 @@ async function loadGiveaway() {
   $("#giveaway-period").textContent = `${displayDate(data.weekStart)} — ${displayDate(data.weekEnd)}`;
   $("#giveaway-total-points").textContent = Number(data.totalPoints || 0).toLocaleString("ru-RU");
   $("#giveaway-participants").textContent = Number(data.participantCount || 0).toLocaleString("ru-RU");
+  const adminPanel = $("#giveaway-admin-panel");
+  adminPanel.classList.toggle("hidden", !data.canManage);
+  if (data.canManage) {
+    $("#giveaway-prize-input").value = String(Number(data.prize || 300000));
+    $("#giveaway-pause").classList.toggle("hidden", !data.enabled || data.finished);
+    $("#giveaway-resume").classList.toggle("hidden", data.enabled || data.finished);
+    $("#giveaway-reset").classList.toggle("hidden", data.finished);
+    $("#giveaway-finish").classList.toggle("hidden", data.finished);
+    $("#giveaway-admin-message").textContent = data.finished
+      ? "Конкурс завершён. Начните новую неделю, чтобы открыть новый рейтинг."
+      : data.enabled ? "Начисление баллов включено." : "Начисление баллов приостановлено.";
+  }
   const standings = data.standings || [];
   const firstPrize = Number(data.prize || 300000);
   const prizeForRank = (rank) => rank === 1 ? firstPrize
@@ -3627,15 +4584,58 @@ async function loadGiveaway() {
   }).join("") : emptyState("На этой неделе пока нет одобренных отчётов и засчитанных исков.");
 }
 
+async function manageGiveaway(button) {
+  const action = button.dataset.giveawayAction;
+  const confirmations = {
+    start: "Начать новую неделю конкурса? Текущий недельный рейтинг будет сброшен.",
+    pause: "Приостановить начисление баллов? Накопленный рейтинг сохранится.",
+    resume: "Продолжить текущий конкурс?",
+    reset: "Сбросить накопленные баллы конкурса без возможности восстановления?",
+    finish: "Завершить неделю и зафиксировать итоговый рейтинг?"
+  };
+  if (!confirmations[action]) throw new Error("Неизвестное действие конкурса.");
+  if (!window.confirm(confirmations[action])) return;
+  const body = { action };
+  if (action === "start") {
+    const prizeAmount = Number($("#giveaway-prize-input").value);
+    if (!Number.isSafeInteger(prizeAmount) || prizeAmount < 1 || prizeAmount > 1000000000) {
+      throw new Error("Укажите приз целым числом от 1 до 1 000 000 000.");
+    }
+    body.prizeAmount = prizeAmount;
+  }
+  const result = await api("/api/giveaway", { method: "POST", body });
+  notify(result.message);
+  await loadGiveaway();
+  $("#giveaway-admin-message").textContent = result.message;
+}
+
 async function updateMemberRole(button) {
   const memberId = Number(button.dataset.id);
+  const member = auditMembers.find((item) => Number(item.id) === memberId);
+  if (!member) throw new Error("Сотрудник не найден в кадровом списке. Обновите страницу.");
   const select = $(`[data-member-role="${memberId}"]`);
   const result = await api(`/api/members/${encodeURIComponent(memberId)}`, {
     method: "PATCH",
-    body: { role: select.value }
+    body: { role: select.value, expectedVersion: Number(member.member_version) }
   });
   const warnings = [result.discordWarning, result.nicknameWarning, result.logWarning].filter(Boolean);
   notify(warnings.length ? `Должность сохранена. ${warnings.join(" ")}` : "Должность сотрудника сохранена.");
+  await loadAudit();
+}
+
+async function sendMemberOnVacation(button) {
+  const memberId = Number(button.dataset.id);
+  const member = auditMembers.find((item) => Number(item.id) === memberId);
+  if (!member) throw new Error("Сотрудник не найден в кадровом списке. Обновите страницу.");
+  const until = $(".audit-vacation-controls input[type='date']").value;
+  if (!until) throw new Error("Укажите дату возвращения из отпуска.");
+  if (until <= dateInMoscow()) throw new Error("Дата возвращения должна быть не раньше завтрашнего дня по Москве.");
+  if (!window.confirm(`Отправить ${member.display_name} в отпуск до ${displayDate(until)}? Отпуск снимется в 00:00 по Москве в указанную дату.`)) return;
+  await api(`/api/members/${encodeURIComponent(memberId)}/vacation`, {
+    method: "PATCH",
+    body: { until, expectedVersion: Number(member.member_version) }
+  });
+  notify(`Отпуск оформлен до ${displayDate(until)}. Снятие — в 00:00 по Москве.`);
   await loadAudit();
 }
 
@@ -3659,9 +4659,11 @@ async function resetMemberPassword(button) {
 async function updateMemberStatus(button) {
   const status = button.dataset.status;
   if (status === "suspended" && !window.confirm("Приостановить доступ этому сотруднику?")) return;
+  const member = auditMembers.find((item) => Number(item.id) === Number(button.dataset.id));
+  if (!member) throw new Error("Сотрудник не найден в кадровом списке. Обновите страницу.");
   const result = await api(`/api/members/${encodeURIComponent(button.dataset.id)}`, {
     method: "PATCH",
-    body: { status }
+    body: { status, expectedVersion: Number(member.member_version) }
   });
   const warnings = [result.discordWarning, result.nicknameWarning, result.logWarning].filter(Boolean);
   notify(warnings.length ? `Доступ сотрудника обновлён. ${warnings.join(" ")}` : "Доступ сотрудника обновлён.");
@@ -3669,6 +4671,8 @@ async function updateMemberStatus(button) {
 }
 
 async function dismissMember(button) {
+  const member = auditMembers.find((item) => Number(item.id) === Number(button.dataset.id));
+  if (!member) throw new Error("Сотрудник не найден в кадровом списке. Обновите страницу.");
   const reason = window.prompt("Укажите причину удаления аккаунта (от 4 до 1000 символов):", "")?.trim() || "";
   if (reason.length < 4 || reason.length > 1000) {
     notify("Причина должна содержать от 4 до 1000 символов.");
@@ -3677,7 +4681,7 @@ async function dismissMember(button) {
   if (!window.confirm("Аккаунт и связанные с ним данные будут удалены без возможности восстановления. Продолжить?")) return;
   const result = await api(`/api/members/${encodeURIComponent(button.dataset.id)}/dismiss`, {
     method: "POST",
-    body: { reason }
+    body: { reason, expectedVersion: Number(member.member_version) }
   });
   const warnings = [result.dmWarning, result.discordWarning].filter(Boolean);
   notify(warnings.length
@@ -3697,8 +4701,8 @@ async function purgeAllMembers() {
     return;
   }
   if (!window.confirm("Будут безвозвратно удалены все аккаунты и данные, кроме вашего текущего аккаунта. Продолжить?")) return;
-  const confirmation = window.prompt("Для подтверждения введите: УДАЛИТЬ ВСЕ", "")?.trim() || "";
-  if (confirmation !== "УДАЛИТЬ ВСЕ") {
+  const confirmation = window.prompt("Для подтверждения введите слово: УДАЛИТЬ", "")?.trim() || "";
+  if (confirmation !== "УДАЛИТЬ") {
     notify("Массовое удаление отменено: подтверждение не совпало.");
     return;
   }
@@ -3745,6 +4749,7 @@ function fileAsBase64(file, label = "фотографию выговора") {
 
 async function submitReprimand(event) {
   event.preventDefault();
+  if (!window.confirm("Выдать сотруднику дисциплинарное взыскание? Действие будет записано в кадровый журнал.")) return;
   const file = $("#reprimand-photo").files[0];
   if (!file) {
     notify("Приложите фотографию к выговору.");
@@ -3797,8 +4802,8 @@ async function loadMonthlyReports() {
 
 async function loadActivityReports() {
   const restricted = currentUser.role === "Юрист";
-  $("#activity-report-form").classList.toggle("hidden", restricted);
-  $("#activity-report-restriction").classList.toggle("hidden", !restricted);
+  $("#activity-report-form").classList.toggle("hidden", restricted || !memberProfileComplete);
+  $("#activity-report-restriction").classList.toggle("hidden", !restricted || !memberProfileComplete);
   if (restricted) {
     $("#activity-reports-title").textContent = "Отчёты появятся после одобрения";
     $("#activity-report-list").innerHTML = "";
@@ -3956,6 +4961,8 @@ function readActivityReportPhoto(file) {
 }
 
 async function loadReports() {
+  const profile = await api("/api/profile");
+  updateActivityReportProfileGate(Boolean(profile.memberProfileComplete));
   await loadActivityReports();
   if (isManager()) await loadMonthlyReports();
 }
@@ -4154,6 +5161,8 @@ async function handleAction(button) {
   else if (action === "connect-discord") await connectDiscord();
   else if (action === "unlink-discord") await unlinkDiscord();
   else if (action === "toggle-discord-dm") await toggleDiscordDmPreference(button);
+  else if (action === "save-member-profile") await saveMemberProfile();
+  else if (action === "manage-giveaway") await manageGiveaway(button);
   else if (action === "test-audit-notification") await testAuditNotification(button);
   else if (action === "review-activity-report") await reviewActivityReport(button);
   else if (action === "approve-all-activity-reports") await approveAllActivityReports(button);
@@ -4176,6 +5185,44 @@ async function handleAction(button) {
   else if (action === "career-path-open-ai") await openCareerPathAi();
   else if (action === "career-interview-ready") await sendCareerInterviewReady({ joinNow: true });
   else if (action === "answer-career-interview-offer") await answerCareerInterviewOffer(button);
+  else if (action === "open-trainee-stage") {
+    const stage = Number(button.dataset.stage);
+    if (traineeStepAvailable(stage, traineePathState)) {
+      traineePathStage = stage;
+      renderTraineeLearningPath(traineePathState, stage);
+    }
+  }
+  else if (action === "toggle-trainee-video") {
+    const video = $("#trainee-video");
+    if (video.paused) await video.play();
+    else video.pause();
+  }
+  else if (action === "rewind-trainee-video") {
+    const video = $("#trainee-video");
+    seekTraineeVideo(video, Math.max(0, video.currentTime - 15));
+  }
+  else if (action === "toggle-trainee-mute") {
+    const video = $("#trainee-video");
+    if (video.muted || video.volume === 0) {
+      if (video.volume === 0) video.volume = Number(video.dataset.lastVolume) || 1;
+      video.muted = false;
+    } else {
+      video.dataset.lastVolume = String(video.volume);
+      video.muted = true;
+    }
+  }
+  else if (action === "confirm-trainee-video") await confirmTraineeVideo();
+  else if (action === "start-trainee-quiz") await loadTraineeQuiz();
+  else if (action === "submit-trainee-quiz") await submitTraineeQuiz();
+  else if (action === "open-trainee-tests") await openTraineeTests();
+  else if (action === "trainee-return-path") {
+    await navigate("career");
+    window.history.replaceState(null, "", viewPaths.career);
+  }
+  else if (action === "submit-trainee-case") await submitTraineeCase();
+  else if (action === "submit-trainee-promotion") await submitTraineePromotion();
+  else if (action === "review-trainee-case") await reviewTraineeCase(button);
+  else if (action === "refresh-trainee-cases") await loadTraineeCaseQueue();
   else if (action === "toggle-lawsuit-form") $("#lawsuit-form").classList.toggle("hidden");
   else if (action === "ask-ai-laws") await askAiAssistant("laws");
   else if (action === "ask-ai-lawsuit") await askAiAssistant("lawsuit");
@@ -4204,9 +5251,41 @@ async function handleAction(button) {
   else if (action === "refresh-giveaway") await loadGiveaway();
   else if (action === "update-member-role") await updateMemberRole(button);
   else if (action === "update-member-status") await updateMemberStatus(button);
+  else if (action === "send-member-on-vacation") await sendMemberOnVacation(button);
   else if (action === "reset-member-password") await resetMemberPassword(button);
   else if (action === "dismiss-member") await dismissMember(button);
   else if (action === "purge-all-members") await purgeAllMembers();
+  else if (action === "run-personnel-auto-audit") await runPersonnelAutoAudit();
+  else if (action === "approve-personnel-audits") await approvePersonnelAuditBatch();
+  else if (action === "approve-personnel-audit") await approvePersonnelAuditDecision();
+  else if (action === "save-personnel-audit") await savePersonnelAuditDraft();
+  else if (action === "close-audit-drawer") closeAuditDrawer();
+  else if (action === "audit-filter-group") {
+    auditGroup = button.dataset.group;
+    auditPage = 0;
+    $$("[data-action='audit-filter-group']").forEach((item) => {
+      const active = item.dataset.group === auditGroup;
+      item.classList.toggle("is-active", active);
+      item.setAttribute("aria-pressed", String(active));
+    });
+    renderAuditMembers();
+  }
+  else if (action === "audit-page") {
+    auditPage = Math.max(0, auditPage + Number(button.dataset.offset));
+    renderAuditMembers();
+  }
+  else if (action === "audit-set-decision") {
+    if (!auditDraft) return;
+    auditDraft.decision = button.dataset.decision;
+    const member = auditMembers.find((item) => Number(item.id) === Number(auditDrawerUserId));
+    if (member) renderAuditDrawer(member);
+  }
+  else if (action === "audit-set-criterion") {
+    if (!auditDraft) return;
+    auditDraft.criteria[button.dataset.criterion] = Number(button.dataset.value);
+    const member = auditMembers.find((item) => Number(item.id) === Number(auditDrawerUserId));
+    if (member) renderAuditDrawer(member);
+  }
   else if (action === "view-document") await viewDocument(button.dataset.id);
   else if (action === "lawsuit-history") await viewLawsuitHistory(button.dataset.id);
   else if (action === "review-lawsuit") await reviewLawsuit(button);
@@ -4358,6 +5437,24 @@ document.addEventListener("click", (event) => {
   }
 });
 document.addEventListener("change", (event) => {
+  const auditSelection = event.target.closest("[data-audit-select]");
+  if (auditSelection) {
+    const auditId = Number(auditSelection.dataset.auditSelect);
+    if (auditSelection.checked) auditSelectedIds.add(auditId);
+    else auditSelectedIds.delete(auditId);
+    renderAuditMembers();
+    return;
+  }
+  if (event.target.closest("#audit-sort, #audit-page-size")) {
+    auditPage = 0;
+    renderAuditMembers();
+    return;
+  }
+  if (event.target.closest("#audit-needs-review, #audit-pending-review")) {
+    auditPage = 0;
+    renderAuditMembers();
+    return;
+  }
   const manualMember = event.target.closest("#promotion-decree-manual-user");
   if (manualMember) {
     updatePromotionDecreeSourceRole(manualMember.value);
@@ -4395,6 +5492,10 @@ document.addEventListener("change", (event) => {
   saveButton.disabled = select.value === select.dataset.originalRole;
 });
 document.addEventListener("input", (event) => {
+  if (event.target.closest("#audit-review-comment") && auditDraft) {
+    auditDraft.comment = event.target.value;
+    return;
+  }
   if (event.target instanceof Element) invalidatePromotionDecreePreview(event.target);
 });
 
@@ -4453,7 +5554,25 @@ document.addEventListener("pointercancel", finishStampRotation);
 $("#rating-period").addEventListener("change", () => {
   if (currentUser && currentView === "rating") loadRating().catch((error) => notify(error.message));
 });
-$("#audit-search").addEventListener("input", renderAuditMembers);
+$("#audit-search").addEventListener("input", () => {
+  auditPage = 0;
+  renderAuditMembers();
+});
+document.addEventListener("click", (event) => {
+  const row = event.target.closest("[data-audit-open]");
+  if (!row || event.target.closest("button, input, select, textarea, a, [data-action]")) return;
+  openAuditDrawer(row.dataset.auditOpen);
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && auditDrawerUserId !== null) closeAuditDrawer();
+  if ((event.key === "Enter" || event.key === " ") && event.target instanceof Element) {
+    const row = event.target.closest("[data-audit-open]");
+    if (row && !event.target.closest("button, input, select, textarea, a")) {
+      event.preventDefault();
+      openAuditDrawer(row.dataset.auditOpen);
+    }
+  }
+});
 $("#document-dialog").addEventListener("click", (event) => {
   if (event.target !== $("#document-dialog")) return;
   const dismiss = $("#document-dialog").dataset.purpose === "career-path-intro"
@@ -4560,6 +5679,12 @@ window.setInterval(() => {
       api("/api/auth/me").then((session) => {
         if (session.user && !session.interviewLock) return enterSession(session);
       }).catch((error) => console.error("Не удалось проверить результат обзвона:", error.message));
+      return;
+    }
+    if (currentUser.role === "Стажер КА") {
+      api("/api/auth/me").then((session) => {
+        if (session.user && session.user.role !== "Стажер КА") return enterSession(session);
+      }).catch((error) => console.error("Не удалось проверить повышение стажёра:", error.message));
       return;
     }
     loadNotifications().catch((error) => console.error("Не удалось обновить уведомления:", error.message));

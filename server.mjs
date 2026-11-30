@@ -2,8 +2,8 @@ import { createServer } from "node:http";
 import { createHash, randomBytes, randomInt, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
-import { existsSync } from "node:fs";
-import { readFile, mkdir, readdir } from "node:fs/promises";
+import { createReadStream, existsSync } from "node:fs";
+import { readFile, mkdir, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
@@ -18,15 +18,101 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const roles = ["Стажер КА", "Юрист", "Адвокат", "Ст.Адвокат", "ЗГКА", "ГКА", "Губернатор"];
 const citizenRole = "Гражданин";
 const managementRoles = ["ГКА", "ЗГКА"];
+const traineeCaseReviewerRoles = Object.freeze(["ГКА", "ЗГКА", "Ст.Адвокат"]);
+const defaultTraineeVideoDurationSeconds = 181.5;
+const personnelRoleRank = Object.freeze({
+  "Губернатор": 0, "ГКА": 1, "ЗГКА": 2, "Ст.Адвокат": 3,
+  "Адвокат": 4, "Юрист": 5, "Стажер КА": 6, "Гражданин": 7
+});
 const governorUserId = 43;
 const governorRole = "Губернатор";
 const careerLawExamRoles = ["Стажер КА"];
 const careerLawExamSubjects = ["ak", "uk", "pk"];
 const careerLawyerJointCallsRequired = 2;
+const traineeLearningQuestions = Object.freeze([
+  {
+    question: "В чём главное отличие состава преступления от самого преступления как реального события?",
+    answers: [
+      "Состав преступления — это юридическая модель признаков, а преступление — реальный факт",
+      "Состав преступления применяется только к тяжким преступлениям, а преступление — ко всем",
+      "Разницы нет, понятия полностью тождественны",
+      "Состав преступления существует только до вынесения приговора"
+    ],
+    correct: 0,
+    explanation: "Преступление — реальное общественно опасное деяние, а состав — закреплённая в законе совокупность признаков для его квалификации."
+  },
+  {
+    question: "Какие четыре базовых элемента формируют состав преступления?",
+    answers: [
+      "Умысел, мотив, цель и соучастие",
+      "Объект, объективная сторона, субъект и субъективная сторона",
+      "Деяние, ущерб, вина и наказание",
+      "Событие, потерпевший, свидетель и доказательства"
+    ],
+    correct: 1,
+    explanation: "Именно эти четыре элемента образуют структуру состава преступления."
+  },
+  {
+    question: "Какую роль играет причинная связь в рамках объективной стороны преступления?",
+    answers: [
+      "Определяет возраст и вменяемость лица",
+      "Устанавливает мотив и личную цель виновного",
+      "Показывает, что деяние объективно породило наступившие последствия",
+      "Заменяет необходимость доказывать вину"
+    ],
+    correct: 2,
+    explanation: "Причинная связь связывает действие или бездействие с наступившим общественно опасным последствием."
+  },
+  {
+    question: "В чём разница между виной, мотивом и целью в субъективной стороне преступления?",
+    answers: [
+      "Вина — отношение к деянию и последствиям, мотив — побуждение, цель — желаемый результат",
+      "Мотив — это форма вины, а цель — всегда корысть",
+      "Цель — это прошлое событие, а мотив — размер ущерба",
+      "Вина — это только неосторожность, а мотив — только умысел"
+    ],
+    correct: 0,
+    explanation: "Вина отражает психическое отношение к деянию и последствиям, мотив — побуждение, цель — желаемый результат."
+  },
+  {
+    question: "Что происходит, если в деянии отсутствует хотя бы один обязательный элемент состава преступления?",
+    answers: [
+      "Наказание автоматически уменьшается вдвое",
+      "Состав преступления отсутствует и ответственность по этой норме исключается",
+      "Суд сам дописывает недостающий элемент по аналогии",
+      "Деяние всё равно признаётся преступлением по умолчанию"
+    ],
+    correct: 1,
+    explanation: "Без обязательного элемента квалификация по этому составу невозможна."
+  }
+]);
+const traineeLearningCase = Object.freeze({
+  title: "Первичная позиция по делу",
+  description: "Вы — юрист Коллегии. К вам обратился человек после задержания по подозрению в хищении. Он утверждает, что оказался рядом случайно. В материалах есть заявление потерпевшего и запись с камеры, но пока нет подробного протокола опроса. Наставник просит выбрать первый шаг и письменно обосновать дальнейшую работу.",
+  decisions: [
+    "Запросить и изучить доступные материалы, уточнить позицию доверителя и проверить доказательства до выводов по делу.",
+    "Сразу потребовать прекращения дела, не изучая материалы и не уточняя факты.",
+    "Посоветовать признать вину, не проверяя доказательства и обстоятельства задержания."
+  ]
+});
 const activityReportTypes = Object.freeze({
   call: "Вызов",
   bail: "Залог"
 });
+const personnelAuditFormula = Object.freeze({
+  base: 30,
+  document: 3.2,
+  lawsuit: 7,
+  call: 1.5,
+  reprimand: 18
+});
+const personnelAuditRecommendations = Object.freeze([
+  { minimum: 85, decision: "К повышению" },
+  { minimum: 70, decision: "Оставить" },
+  { minimum: 50, decision: "Предупреждение" },
+  { minimum: 30, decision: "Выговор" },
+  { minimum: 0, decision: "Уволить" }
+]);
 const activityReportCallRoles = new Set(["Адвокат", "Ст.Адвокат", "ЗГКА", "ГКА"]);
 const giveawayPointsPerReport = Object.freeze({ call: 1, bail: 2 });
 const rpCaseOfficerDepartments = new Set(["LSDP", "FIB", "LSSD", "USSS"]);
@@ -41,6 +127,7 @@ const auditTestNotificationTypes = Object.freeze({
 const portalPageRoutes = new Set([
   "/page/home",
   "/page/career",
+  "/page/trainee-cases",
   "/page/memo",
   "/page/appeals",
   "/page/iski",
@@ -104,6 +191,104 @@ function recordEmploymentEvent(db, { userId, actorId, fromRole, toRole, fromStat
     VALUES (?,?,?,?,?,?,?,?)`)
     .run(userId, actorId || null, eventType, fromRole, toRole, fromStatus, toStatus, details);
 }
+
+function personnelAuditWeekStart(date = new Date()) {
+  const start = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+  return start.toISOString().slice(0, 10);
+}
+
+function personnelAuditScore(counts) {
+  const rawScore = personnelAuditFormula.base +
+    Number(counts.documents || 0) * personnelAuditFormula.document +
+    Number(counts.lawsuits || 0) * personnelAuditFormula.lawsuit +
+    Number(counts.calls || 0) * personnelAuditFormula.call -
+    Number(counts.reprimands || 0) * personnelAuditFormula.reprimand;
+  const score = Math.max(0, Math.min(100, Math.round(rawScore)));
+  const recommendation = personnelAuditRecommendations.find((item) => score >= item.minimum);
+  return { score, recommendation: recommendation.decision };
+}
+
+function personnelAuditScoreForRole(role, counts) {
+  const result = personnelAuditScore(counts);
+  if (["ГКА", "ЗГКА"].includes(role) &&
+      ["Предупреждение", "Выговор", "Уволить"].includes(result.recommendation)) {
+    return { ...result, recommendation: "Оставить" };
+  }
+  return result;
+}
+
+function recordPersonnelAuditEvent(db, {
+  auditId = null, actorId, targetUserId, eventType, decision = "", score = null, comment = ""
+}) {
+  db.prepare(`INSERT INTO personnel_audit_events
+    (audit_id, actor_id, target_user_id, event_type, decision, score, comment)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(auditId, actorId, targetUserId, eventType, decision, score, comment);
+}
+
+const personnelVacationTimeZone = "Europe/Moscow";
+
+function dateInTimeZone(date = new Date(), timeZone = personnelVacationTimeZone) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function expirePersonnelVacations(db, today = dateInTimeZone()) {
+  const expired = db.prepare(`SELECT id, vacation_until FROM users
+    WHERE vacation_until IS NOT NULL AND vacation_until <= ?`).all(today);
+  if (!expired.length) return 0;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const clearVacation = db.prepare(`UPDATE users SET vacation_until = NULL, version = version + 1
+      WHERE id = ? AND vacation_until = ?`);
+    for (const member of expired) {
+      const changed = clearVacation.run(member.id, member.vacation_until);
+      if (changed.changes !== 1) continue;
+      recordPersonnelAuditEvent(db, {
+        actorId: null,
+        targetUserId: member.id,
+        eventType: "vacation_ended",
+        comment: `Отпуск завершён в 00:00 ${personnelVacationTimeZone}.`
+      });
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return expired.length;
+}
+
+function millisecondsUntilNextMoscowMidnight(now = new Date()) {
+  const [year, month, day] = dateInTimeZone(now).split("-").map(Number);
+  const nextUtcDate = Date.UTC(year, month - 1, day + 1);
+  return Math.max(1000, nextUtcDate - 3 * 60 * 60 * 1000 - now.getTime());
+}
+
+function schedulePersonnelVacationExpiry(db) {
+  let timer;
+  const run = () => {
+    try {
+      expirePersonnelVacations(db);
+    } catch (error) {
+      console.error("Personnel vacation expiry failed:", error.message);
+    }
+    timer = setTimeout(run, millisecondsUntilNextMoscowMidnight());
+    timer.unref?.();
+  };
+  expirePersonnelVacations(db);
+  timer = setTimeout(run, millisecondsUntilNextMoscowMidnight());
+  timer.unref?.();
+  return () => clearTimeout(timer);
+}
+
 const taskStatuses = ["new", "accepted", "in_progress", "review", "revision", "completed", "cancelled"];
 const calendarEventTypes = ["court", "interview", "exam", "attestation", "meeting", "lecture", "training", "other"];
 const nextRank = { "Стажер КА": "Юрист", "Юрист": "Адвокат", "Адвокат": "Ст.Адвокат", "Ст.Адвокат": "ЗГКА" };
@@ -129,8 +314,8 @@ const applicationNames = {
 };
 const lawFiles = {
   ak: "Административный Кодекс (Редакция от 14.11.2026).txt",
-  uk: "Уголовный Кодекс (Редакция от 23.11.2026).txt",
-  pk: "Процессуальный Кодекс (Редакция от 23.11.2026).txt",
+  uk: "Уголовный Кодекс (Редакция от 27.11.2026).txt",
+  pk: "Процессуальный Кодекс (Редакция от 27.11.2026).txt",
   charter: "Конституция.txt",
   zot: "Закон о закрытых и охраняемых территориях (Редакция от 23.11.2026).txt",
   advocacy: "Закон об адвокатуре и адвокатской деятельности (Редакция от 09.11.2026).txt",
@@ -283,6 +468,13 @@ function hasGkaAccess(user) {
 
 function hasFullGkaAccess(user) {
   return Number(user.full_gka_access) === 1;
+}
+
+function canManagePersonnelTarget(actor, targetRole) {
+  const targetRank = personnelRoleRank[targetRole] ?? Number.MAX_SAFE_INTEGER;
+  const actorRank = personnelRoleRank[actor.role] ?? Number.MAX_SAFE_INTEGER;
+  return targetRank > actorRank ||
+    (hasFullGkaAccess(actor) && targetRank === actorRank);
 }
 
 function quoteSqlIdentifier(value) {
@@ -455,7 +647,8 @@ function createDatabase(dbPath) {
       discord_nickname_error TEXT NOT NULL DEFAULT '',
       reattest_due TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      last_login TEXT
+      last_login TEXT,
+      version INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
@@ -730,6 +923,45 @@ function createDatabase(dbPath) {
       interview_ready_at TEXT,
       PRIMARY KEY (user_id, stage_role)
     );
+    CREATE TABLE IF NOT EXISTS trainee_learning_progress (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      video_position_seconds REAL NOT NULL DEFAULT 0,
+      video_last_position_seconds REAL NOT NULL DEFAULT 0,
+      video_heartbeat_at INTEGER,
+      video_completed_at TEXT,
+      quiz_passed_at TEXT,
+      quiz_score INTEGER,
+      case_status TEXT NOT NULL DEFAULT 'locked'
+        CHECK (case_status IN ('locked','draft','submitted','accepted','returned')),
+      case_decision TEXT NOT NULL DEFAULT '',
+      case_conclusion TEXT NOT NULL DEFAULT '',
+      case_review_comment TEXT NOT NULL DEFAULT '',
+      case_reviewed_by INTEGER REFERENCES users(id),
+      case_submitted_at TEXT,
+      case_reviewed_at TEXT,
+      promotion_application_id INTEGER REFERENCES applications(id) ON DELETE SET NULL,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS trainee_quiz_attempts (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      question_order_json TEXT NOT NULL,
+      score INTEGER,
+      passed INTEGER CHECK (passed IN (0,1)),
+      answers_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      submitted_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS trainee_learning_events (
+      id INTEGER PRIMARY KEY,
+      actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      target_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      event_type TEXT NOT NULL,
+      details TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS trainee_learning_events_target_idx
+      ON trainee_learning_events(target_user_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS attestations (
       id INTEGER PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id),
@@ -936,6 +1168,35 @@ function createDatabase(dbPath) {
       details TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE IF NOT EXISTS personnel_audits (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      week_start TEXT NOT NULL,
+      score INTEGER NOT NULL CHECK (score BETWEEN 0 AND 100),
+      recommendation TEXT NOT NULL CHECK (recommendation IN
+        ('К повышению','Оставить','Предупреждение','Выговор','Уволить')),
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','expired')),
+      comment TEXT NOT NULL DEFAULT '',
+      criteria_json TEXT NOT NULL DEFAULT '{}',
+      created_by INTEGER REFERENCES users(id),
+      reviewed_by INTEGER REFERENCES users(id),
+      reviewed_at TEXT,
+      version INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (user_id, week_start)
+    );
+    CREATE TABLE IF NOT EXISTS personnel_audit_events (
+      id INTEGER PRIMARY KEY,
+      audit_id INTEGER REFERENCES personnel_audits(id) ON DELETE SET NULL,
+      actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      target_user_id INTEGER NOT NULL,
+      event_type TEXT NOT NULL,
+      decision TEXT NOT NULL DEFAULT '',
+      score INTEGER,
+      comment TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
     CREATE TABLE IF NOT EXISTS academy_materials (
       id INTEGER PRIMARY KEY,
       category TEXT NOT NULL CHECK (category IN ('constitutional','administrative','criminal','labor','advocacy','court','documents','internal')),
@@ -965,6 +1226,8 @@ function createDatabase(dbPath) {
     CREATE INDEX IF NOT EXISTS absence_requests_user_idx ON absence_requests(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS member_characteristics_user_idx ON member_characteristics(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS member_employment_history_user_idx ON member_employment_history(user_id, id DESC);
+    CREATE INDEX IF NOT EXISTS personnel_audits_week_idx ON personnel_audits(week_start, status, score DESC);
+    CREATE INDEX IF NOT EXISTS personnel_audit_events_target_idx ON personnel_audit_events(target_user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS academy_materials_category_idx ON academy_materials(category, updated_at DESC);
   `);
   const promotionDecreeItemColumns = db.prepare("PRAGMA table_info(promotion_decree_items)").all();
@@ -1076,6 +1339,9 @@ function createDatabase(dbPath) {
   if (!userColumns.some((item) => item.name === "full_gka_access")) {
     db.exec("ALTER TABLE users ADD COLUMN full_gka_access INTEGER NOT NULL DEFAULT 0 CHECK (full_gka_access IN (0,1))");
   }
+  if (!userColumns.some((item) => item.name === "vacation_until")) {
+    db.exec("ALTER TABLE users ADD COLUMN vacation_until TEXT");
+  }
   const careerPathColumns = db.prepare("PRAGMA table_info(career_path_progress)").all();
   for (const [column, definition] of [
     ["interview_prompt_dismissed_at", "TEXT"],
@@ -1087,6 +1353,8 @@ function createDatabase(dbPath) {
   }
   db.prepare("UPDATE users SET full_gka_access = 0 WHERE username != ? AND full_gka_access != 0")
     .run("yyte");
+  db.prepare(`INSERT OR IGNORE INTO trainee_learning_progress (user_id)
+    SELECT id FROM users WHERE role = 'Стажер КА'`).run();
   db.prepare(`UPDATE users SET role = 'ЗГКА', full_gka_access = 1
     WHERE username = ? AND (role != 'ЗГКА' OR full_gka_access != 1)`).run("yyte");
   db.prepare("UPDATE users SET display_name = 'Yuti Prince' WHERE username = 'yyte'");
@@ -1171,6 +1439,7 @@ function createDatabase(dbPath) {
   db.exec("CREATE INDEX IF NOT EXISTS exam_results_application_idx ON exam_results(application_id, track, id)");
   db.exec("INSERT OR IGNORE INTO promotion_settings (id, lawyer_calls_required) VALUES (1, 0)");
   for (const [column, definition] of [
+    ["version", "INTEGER NOT NULL DEFAULT 1"],
     ["discord_id", "TEXT"],
     ["discord_username", "TEXT NOT NULL DEFAULT ''"],
     ["discord_avatar_url", "TEXT NOT NULL DEFAULT ''"],
@@ -1179,6 +1448,11 @@ function createDatabase(dbPath) {
     ["forum_profile_url", "TEXT NOT NULL DEFAULT ''"],
     ["forum_profile_verified_at", "TEXT"],
     ["forum_profile_verified_by", "INTEGER REFERENCES users(id)"],
+    ["character_full_name", "TEXT NOT NULL DEFAULT ''"],
+    ["passport_number", "TEXT NOT NULL DEFAULT ''"],
+    ["member_position", "TEXT NOT NULL DEFAULT ''"],
+    ["phone_number", "TEXT NOT NULL DEFAULT ''"],
+    ["discord_email", "TEXT NOT NULL DEFAULT ''"],
     ["member_since", "TEXT NOT NULL DEFAULT ''"],
     ["discord_linked_at", "TEXT"],
     ["profile_bio", "TEXT NOT NULL DEFAULT ''"],
@@ -1231,7 +1505,9 @@ function getWeeklyResetPreview(db, now = new Date()) {
       WHERE archived_at IS NULL AND (status = 'rejected' OR (status = 'approved' AND date(end_date) < date(?)))
         AND datetime(created_at) < datetime(?)`, cutoff, cutoff),
     reprimands: count(`SELECT COUNT(*) AS count FROM reprimands
-      WHERE archived_at IS NULL AND datetime(created_at) < datetime(?)`)
+      WHERE archived_at IS NULL AND datetime(created_at) < datetime(?)`),
+    pendingAudits: Number(db.prepare(`SELECT COUNT(*) AS count FROM personnel_audits
+      WHERE status = 'pending'`).get().count || 0)
   };
 }
 
@@ -1240,20 +1516,25 @@ function buildWeeklyActivitySummary(db, periodStart, periodEnd) {
       (SELECT COUNT(*) FROM activity_reports ar
         WHERE ar.user_id = u.id AND ar.report_type = 'call' AND ar.status = 'approved'
           AND julianday(ar.created_at) >= julianday(?) AND julianday(ar.created_at) < julianday(?)) AS calls,
+      (SELECT COUNT(*) FROM activity_reports ar
+        WHERE ar.user_id = u.id AND ar.report_type = 'call'
+          AND julianday(ar.created_at) >= julianday(?) AND julianday(ar.created_at) < julianday(?)) AS call_reports_submitted,
       (SELECT COUNT(*) FROM lawsuits l JOIN documents d ON d.id = l.document_id
         WHERE l.user_id = u.id AND d.forum_status = 'approved'
           AND julianday(d.forum_reviewed_at) >= julianday(?) AND julianday(d.forum_reviewed_at) < julianday(?)) AS lawsuits,
       (SELECT COUNT(*) FROM activity_reports ar
         WHERE ar.user_id = u.id AND ar.report_type = 'bail' AND ar.status = 'approved'
           AND julianday(ar.created_at) >= julianday(?) AND julianday(ar.created_at) < julianday(?)) AS bails
-    FROM users u WHERE u.role != ?
+    FROM users u WHERE u.role != ? AND u.status = 'active'
     ORDER BY u.role, u.display_name`).all(
-    periodStart, periodEnd, periodStart, periodEnd, periodStart, periodEnd, citizenRole
+    periodStart, periodEnd, periodStart, periodEnd, periodStart, periodEnd,
+    periodStart, periodEnd, citizenRole
   ).map((row) => ({
     userId: Number(row.id),
     displayName: row.display_name,
     role: row.role,
     calls: Number(row.calls),
+    callReportsSubmitted: Number(row.call_reports_submitted),
     lawsuits: Number(row.lawsuits),
     bails: Number(row.bails)
   }));
@@ -1274,15 +1555,21 @@ function escapeDiscordMarkdown(value) {
 }
 
 function formatWeeklyActivitySummary(summary) {
+  const rows = summary.rows.filter((row) => row.calls > 0);
+  if (!rows.length) return [];
+  const totals = rows.reduce((result, row) => ({
+    calls: result.calls + row.calls,
+    lawsuits: result.lawsuits + row.lawsuits,
+    bails: result.bails + row.bails
+  }), { calls: 0, lawsuits: 0, bails: 0 });
   const header = [
     `Период: ${summary.periodStart.slice(0, 10)} — ${summary.periodEnd.slice(0, 10)}`,
-    `Всего: вызовов — ${summary.totals.calls}, исков — ${summary.totals.lawsuits}, залогов — ${summary.totals.bails}`,
+    `Всего: вызовов — ${totals.calls}, исков — ${totals.lawsuits}, залогов — ${totals.bails}`,
     ""
   ].join("\n");
-  const staffLines = summary.rows.map((row) =>
+  const staffLines = rows.map((row) =>
     `**${escapeDiscordMarkdown(row.displayName)} · ${escapeDiscordMarkdown(row.role)}**\nВызовы: ${row.calls} · Иски: ${row.lawsuits} · Залоги: ${row.bails}`
   );
-  if (!staffLines.length) staffLines.push("Сотрудников в отчёте нет.");
 
   const chunks = [];
   let chunk = header;
@@ -1292,6 +1579,28 @@ function formatWeeklyActivitySummary(summary) {
       chunk = `${header}(продолжение)\n`;
     }
     chunk += `${line}\n\n`;
+  }
+  chunks.push(chunk.trim());
+  return chunks;
+}
+
+function formatWeeklyMissingReports(summary) {
+  const rows = summary.rows.filter((row) => row.callReportsSubmitted === 0);
+  if (!rows.length) return [];
+  const header = [
+    `Период: ${summary.periodStart.slice(0, 10)} — ${summary.periodEnd.slice(0, 10)}`,
+    "Отчёты о вызовах не поданы:",
+    ""
+  ].join("\n");
+  const chunks = [];
+  let chunk = header;
+  for (const row of rows) {
+    const line = `**${escapeDiscordMarkdown(row.displayName)} · ${escapeDiscordMarkdown(row.role)}** — отчёт о вызовах не подан.`;
+    if (chunk.length + line.length + 2 > 2800 && chunk !== header) {
+      chunks.push(chunk);
+      chunk = `${header}(продолжение)\n`;
+    }
+    chunk += `${line}\n`;
   }
   chunks.push(chunk.trim());
   return chunks;
@@ -1325,6 +1634,28 @@ function createWeeklyReset(db, actorId, now = new Date()) {
         WHERE archived_at IS NULL AND datetime(created_at) < datetime(?)`)
         .run(archivedAt, runId, archivedAt).changes
     };
+    const pendingAudits = db.prepare(`SELECT id, user_id, score, recommendation, comment
+      FROM personnel_audits WHERE status = 'pending'`).all();
+    for (const audit of pendingAudits) {
+      recordPersonnelAuditEvent(db, {
+        auditId: audit.id,
+        actorId,
+        targetUserId: audit.user_id,
+        eventType: "week_reset",
+        decision: audit.recommendation,
+        score: audit.score,
+        comment: audit.comment
+      });
+    }
+    updates.pendingAudits = db.prepare(`UPDATE personnel_audits SET status = 'expired',
+        version = version + 1, updated_at = CURRENT_TIMESTAMP
+      WHERE status = 'pending'`).run().changes;
+    recordPersonnelAuditEvent(db, {
+      actorId,
+      targetUserId: actorId,
+      eventType: "new_week",
+      comment: `Новая неделя начата. Сброшено ожидающих решений: ${updates.pendingAudits}.`
+    });
     db.prepare("UPDATE weekly_reset_runs SET counts_json = ? WHERE id = ?")
       .run(JSON.stringify(updates), runId);
     db.exec("COMMIT");
@@ -1408,12 +1739,18 @@ function readJson(req, maxCharacters = 1024 * 1024) {
 }
 
 function publicUser(db, userId) {
-  return db.prepare(`SELECT id, username, display_name, email, role, status, full_gka_access, created_at, reattest_due,
+  const user = db.prepare(`SELECT id, username, display_name, email, role, status, full_gka_access, created_at, reattest_due,
     discord_id, discord_username, discord_avatar_url, discord_sync_error, discord_nickname_error,
+    character_full_name, passport_number, member_position, phone_number, discord_email, forum_profile_url,
+    vacation_until,
     (SELECT COUNT(*) FROM documents WHERE user_id = users.id AND forum_status = 'approved') AS document_count,
     COALESCE(users.manual_lawsuits, 0) + (SELECT COUNT(*) FROM lawsuits l JOIN documents d ON d.id = l.document_id
       WHERE l.user_id = users.id AND d.forum_status = 'approved') AS lawsuit_count
     FROM users WHERE id = ?`).get(userId);
+  return user ? {
+    ...user,
+    memberProfileComplete: isRequiredMemberProfileComplete(user)
+  } : null;
 }
 
 function getAchievementMetrics(db, userId) {
@@ -1481,6 +1818,15 @@ function validateForumProfileUrl(value) {
     throw new HttpError(400, "Используйте HTTPS-ссылку на профиль участника forum.gta5rp.com.");
   }
   return url.toString();
+}
+
+function isRequiredMemberProfileComplete(profile) {
+  return Boolean(profile.character_full_name?.trim() &&
+    profile.passport_number?.trim() &&
+    String(profile.role || profile.member_position || "").trim() &&
+    profile.phone_number?.trim() &&
+    /^[A-Z0-9._%+-]+@sa\.com$/i.test(profile.discord_email || "") &&
+    profile.forum_profile_url?.trim());
 }
 
 function normalizeLawText(text, markdown = false) {
@@ -1830,7 +2176,9 @@ function getGiveawayWeekWindow(now = new Date()) {
 export function applyGiveawayCommand(db, action, discordUserId, prizeAmount) {
   if (!["on", "stop", "off", "reset", "done"].includes(action)) throw new Error("Команда конкурса не распознана.");
   const actorId = String(discordUserId || "");
-  if (!/^\d{15,22}$/.test(actorId)) throw new Error("Discord вернул некорректный ID пользователя.");
+  if (!/^(?:\d{15,22}|portal:\d{1,12})$/.test(actorId)) {
+    throw new Error("Не удалось определить пользователя, изменившего конкурс.");
+  }
   if (action === "on" && prizeAmount !== undefined) {
     if (!Number.isSafeInteger(prizeAmount) || prizeAmount < 1) {
       throw new Error("Сумма приза должна быть положительным числом в формате 300.000.");
@@ -1896,7 +2244,7 @@ export function applyGiveawayCommand(db, action, discordUserId, prizeAmount) {
     }
     return action === "on"
       ? `Конкурс недели начат. Приз победителя: ${String(prizeAmount ?? state.prize_amount ?? 300000).replace(/\B(?=(\d{3})+(?!\d))/g, " ")} $. Новые отчёты начинают новый рейтинг.`
-      : "Начисление баллов остановлено. Накопленный рейтинг сохранён; используйте !giveway on с суммой приза для новой недели.";
+      : "Начисление баллов остановлено. Накопленный рейтинг сохранён; управлять конкурсом можно на странице «Награды и профиль».";
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
@@ -2014,7 +2362,6 @@ function getGiveawayLeaderboard(db) {
     weekStart: week.start,
     weekEnd: week.end,
     timeZone: "Europe/Moscow",
-    prize: 300000,
     pointsPerReport: giveawayPointsPerReport,
     totalPoints: standings.reduce((total, item) => total + item.points, 0),
     participantCount: standings.length,
@@ -2422,8 +2769,65 @@ function getCareerLawPasses(db, userId, stageRole) {
     WHERE user_id = ? AND stage_role = ?`).all(userId, stageRole).map((item) => item.subject);
 }
 
+function getTraineeLearningProgress(db, userId) {
+  db.prepare("INSERT OR IGNORE INTO trainee_learning_progress (user_id) VALUES (?)").run(userId);
+  return db.prepare("SELECT * FROM trainee_learning_progress WHERE user_id = ?").get(userId);
+}
+
+function getTraineeLearningState(db, userId, videoConfigured, videoDurationSeconds) {
+  const progress = getTraineeLearningProgress(db, userId);
+  const passedSubjects = getCareerLawPasses(db, userId, "Стажер КА");
+  const allExamsPassed = careerLawExamSubjects.every((subject) => passedSubjects.includes(subject));
+  const application = progress.promotion_application_id
+    ? db.prepare("SELECT id, status FROM applications WHERE id = ? AND user_id = ?")
+      .get(progress.promotion_application_id, userId)
+    : null;
+  return {
+    progress,
+    passedSubjects,
+    allExamsPassed,
+    videoConfigured,
+    videoDurationSeconds,
+    videoCompleted: Boolean(progress.video_completed_at),
+    quizPassed: Boolean(progress.quiz_passed_at),
+    caseAvailable: Boolean(progress.video_completed_at && progress.quiz_passed_at && allExamsPassed),
+    promotionAvailable: progress.case_status === "accepted",
+    applicationStatus: application?.status || "",
+    applicationId: application?.id || null
+  };
+}
+
+function requireTraineeLearningStage(db, user, stage) {
+  if (user.role !== "Стажер КА") {
+    throw new HttpError(403, "Этот шаг доступен только на этапе стажёра.");
+  }
+  const progress = getTraineeLearningProgress(db, user.id);
+  const passedSubjects = getCareerLawPasses(db, user.id, "Стажер КА");
+  const allExamsPassed = careerLawExamSubjects.every((subject) => passedSubjects.includes(subject));
+  const gates = {
+    1: true,
+    2: Boolean(progress.video_completed_at),
+    3: Boolean(progress.video_completed_at && progress.quiz_passed_at),
+    4: Boolean(progress.video_completed_at && progress.quiz_passed_at && allExamsPassed),
+    5: Boolean(progress.video_completed_at && progress.quiz_passed_at &&
+      allExamsPassed && progress.case_status === "accepted")
+  };
+  if (!gates[stage]) throw new HttpError(409, "Сначала завершите предыдущий этап обучения.");
+  return progress;
+}
+
+function shuffled(values) {
+  const result = [...values];
+  for (let index = result.length - 1; index > 0; index -= 1) {
+    const swap = randomInt(index + 1);
+    [result[index], result[swap]] = [result[swap], result[index]];
+  }
+  return result;
+}
+
 function requireNextCareerLawExam(db, user, subject) {
   if (!promotionPracticeStages.includes(user.role)) return;
+  if (user.role === "Стажер КА") requireTraineeLearningStage(db, user, 3);
   const path = getCareerPathProgressRow(db, user.id, user.role);
   if (user.role === "Юрист" && !path.laws_reviewed_at) {
     throw new HttpError(409, "Сначала изучите законодательство и отметьте это в разделе «Мой путь».");
@@ -2614,7 +3018,7 @@ function getCareerPromotionReadiness(db, item) {
     if (!requiredCalls || Number(data.completedCalls) < requiredCalls || !data.trialLawsuitReference) {
       return { ready: false, reason: "Сначала выполните норму вызовов и укажите пробный иск." };
     }
-  } else if (item.stage_role === "Стажер КА" && lawBundle) {
+  } else if (item.stage_role === "Стажер КА" && lawBundle && !data.traineeLearningVersion) {
     const practice = getCareerRpPracticeState(db, item.user_id, item.stage_role);
     if (practice.completedCaseIds.length < practice.requiredCount) {
       return { ready: false, reason: `Пройдите три базовых AI Case: ${practice.completedCaseIds.length}/3.` };
@@ -2918,6 +3322,16 @@ const lawsuitAssistantRedirect = "Система исков предназнач
 export function createPortalServer(options = {}) {
   const dbPath = options.dbPath || process.env.DB_PATH || path.join(root, "data", "portal.sqlite");
   const db = options.db || createDatabase(dbPath);
+  const traineeVideoPath = path.resolve(options.traineeVideoPath
+    || process.env.TRAINEE_VIDEO_PATH
+    || path.join(root, "web", "videos", "trainee-lecture.mp4"));
+  const configuredVideoDuration = Number(options.traineeVideoDurationSeconds
+    ?? process.env.TRAINEE_VIDEO_DURATION_SECONDS
+    ?? defaultTraineeVideoDurationSeconds);
+  const traineeVideoDurationSeconds = Number.isFinite(configuredVideoDuration) && configuredVideoDuration > 0
+    ? configuredVideoDuration
+    : 0;
+  const traineeVideoConfigured = existsSync(traineeVideoPath) && traineeVideoDurationSeconds > 0;
   const permanentlyDeleteUser = createPermanentUserDeletion(db);
   const webhooks = options.discordWebhooks || {};
   webhooks.applications ??= options.webhookApplications ?? process.env.DISCORD_WEBHOOK_APPLICATIONS ?? "";
@@ -2938,6 +3352,9 @@ export function createPortalServer(options = {}) {
   webhooks.bails ??= options.webhookBails ?? process.env.DISCORD_WEBHOOK_BAILS ?? "";
   webhooks.casePublication ??= options.webhookCasePublication ?? process.env.DISCORD_WEBHOOK_CASE_PUBLICATION ?? "";
   webhooks.weeklyReports ??= options.webhookWeeklyReports ?? process.env.DISCORD_WEBHOOK_WEEKLY_REPORTS ?? "";
+  webhooks.weeklyMissingReports ??= options.webhookWeeklyMissingReports
+    ?? process.env.DISCORD_WEBHOOK_WEEKLY_MISSING_REPORTS
+    ?? "";
   webhooks.logs ??= options.webhookLogs ?? process.env.DISCORD_WEBHOOK_LOGS ?? "";
   webhooks.health ??= options.webhookHealth ?? process.env.DISCORD_WEBHOOK_HEALTH ?? "";
   const webhookFetch = options.webhookFetch || globalThis.fetch;
@@ -2959,6 +3376,13 @@ export function createPortalServer(options = {}) {
       title, description, fields, file, ...payloadOptions
     });
     return result.warning || "";
+  };
+  const deliverWebhookInBackground = (url, title, description, fields = [], file = null, payloadOptions = {}) => {
+    void deliverWebhook(url, title, description, fields, file, payloadOptions)
+      .then((warning) => {
+        if (warning) console.warn("Background webhook delivery warning:", warning);
+      })
+      .catch((error) => console.error("Background webhook delivery failed:", error.message));
   };
   const announceCareerPromotion = (userId, displayName, fromRole, toRole) => {
     if (!((fromRole === "Стажер КА" && toRole === "Юрист") ||
@@ -3942,6 +4366,17 @@ export function createPortalServer(options = {}) {
         if (interviewLockState(db, user.id)) {
           throw new HttpError(423, "Вы проходите обзвон. Портал временно недоступен до решения ГКА или ЗГКА.");
         }
+        if (user.role === "Стажер КА") {
+          const traineePathRoute = pathname === "/api/trainee-path" ||
+            pathname.startsWith("/api/trainee-path/");
+          const examRoute = pathname === "/api/exams/law-progress" ||
+            pathname === "/api/exams/current" &&
+              careerLawExamSubjects.includes(requestUrl.searchParams.get("subject")) ||
+            pathname === "/api/exams" && req.method === "POST";
+          if (!traineePathRoute && !examRoute) {
+            throw new HttpError(403, "Стажёру доступен только маршрут обучения. Остальные разделы откроются после повышения до юриста.");
+          }
+        }
 
         if (pathname === "/api/ai-assistant" && req.method === "POST") {
           const geminiKey = String(options.geminiApiKey ?? process.env.GEMINI_API_KEY ?? "").trim();
@@ -4920,6 +5355,396 @@ ${examples}
           return sendJson(res, 200, { lawyerCallsRequired });
         }
 
+        if (pathname === "/api/trainee-path" && req.method === "GET") {
+          if (user.role !== "Стажер КА") {
+            throw new HttpError(403, "Маршрут стажёра доступен только на этапе стажировки.");
+          }
+          const state = getTraineeLearningState(
+            db, user.id, traineeVideoConfigured, traineeVideoDurationSeconds
+          );
+          const currentStage = !state.videoCompleted ? 1
+            : !state.quizPassed ? 2
+              : !state.allExamsPassed ? 3
+                : state.progress.case_status !== "accepted" ? 4
+                  : 5;
+          return sendJson(res, 200, {
+            currentStage,
+            videoConfigured: state.videoConfigured,
+            videoDurationSeconds: state.videoDurationSeconds,
+            videoPositionSeconds: Number(state.progress.video_position_seconds),
+            videoCompleted: state.videoCompleted,
+            videoEligibleToComplete: state.videoConfigured &&
+              Number(state.progress.video_position_seconds) >= state.videoDurationSeconds * 0.9,
+            videoError: !state.videoConfigured
+              ? "Видео или его серверная длительность ещё не настроены. Обратитесь к руководству."
+              : "",
+            quizPassed: state.quizPassed,
+            quizScore: state.progress.quiz_score,
+            quizAttempts: db.prepare("SELECT COUNT(*) AS count FROM trainee_quiz_attempts WHERE user_id = ? AND submitted_at IS NOT NULL")
+              .get(user.id).count,
+            passedSubjects: state.passedSubjects,
+            allExamsPassed: state.allExamsPassed,
+            caseUnlocked: state.caseAvailable,
+            caseStatus: state.progress.case_status,
+            caseDecision: state.progress.case_decision,
+            caseReviewComment: state.progress.case_review_comment,
+            promotionUnlocked: state.promotionAvailable,
+            applicationStatus: state.applicationStatus,
+            applicationId: state.applicationId,
+            case: state.caseAvailable ? traineeLearningCase : null
+          });
+        }
+
+        if (pathname === "/api/trainee-path/video" && req.method === "GET") {
+          if (user.role !== "Стажер КА") {
+            throw new HttpError(403, "Видео доступно только стажёрам.");
+          }
+          requireTraineeLearningStage(db, user, 1);
+          if (!traineeVideoConfigured) {
+            throw new HttpError(503, "Видео-лекция пока не загружена.");
+          }
+          const file = await stat(traineeVideoPath);
+          const rangeHeader = String(req.headers.range || "");
+          const rangeMatch = rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
+          let start = 0;
+          let end = file.size - 1;
+          let status = 200;
+          if (rangeMatch) {
+            start = rangeMatch[1] ? Number(rangeMatch[1]) : 0;
+            end = rangeMatch[2] ? Number(rangeMatch[2]) : end;
+            if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+                start < 0 || end < start || start >= file.size) {
+              res.writeHead(416, { "content-range": `bytes */${file.size}` });
+              return res.end();
+            }
+            end = Math.min(end, file.size - 1);
+            status = 206;
+          }
+          res.writeHead(status, {
+            "content-type": "video/mp4",
+            "content-length": end - start + 1,
+            "accept-ranges": "bytes",
+            "cache-control": "private, no-store",
+            "x-content-type-options": "nosniff",
+            ...(status === 206 ? { "content-range": `bytes ${start}-${end}/${file.size}` } : {})
+          });
+          createReadStream(traineeVideoPath, { start, end }).pipe(res);
+          return;
+        }
+
+        if (pathname === "/api/trainee-path/video/start" && req.method === "POST") {
+          const progress = requireTraineeLearningStage(db, user, 1);
+          if (!traineeVideoConfigured) throw new HttpError(503, "Видео-лекция пока не загружена.");
+          if (progress.video_completed_at) {
+            return sendJson(res, 200, {
+              started: false,
+              completed: true,
+              positionSeconds: Number(progress.video_position_seconds)
+            });
+          }
+          db.prepare(`UPDATE trainee_learning_progress SET video_heartbeat_at = ?,
+            video_last_position_seconds = video_position_seconds, updated_at = CURRENT_TIMESTAMP
+            WHERE user_id = ?`).run(Date.now(), user.id);
+          return sendJson(res, 200, {
+            started: true,
+            completed: false,
+            positionSeconds: Number(progress.video_position_seconds),
+            durationSeconds: traineeVideoDurationSeconds,
+            videoUrl: "/api/trainee-path/video"
+          });
+        }
+
+        if (pathname === "/api/trainee-path/video/heartbeat" && req.method === "POST") {
+          const body = requireObject(await readJson(req));
+          const progress = requireTraineeLearningStage(db, user, 1);
+          if (!traineeVideoConfigured) throw new HttpError(503, "Видео-лекция пока не загружена.");
+          const currentTime = Number(body.currentTime);
+          if (!Number.isFinite(currentTime) || currentTime < 0 ||
+              currentTime > traineeVideoDurationSeconds + 1 || typeof body.playing !== "boolean") {
+            throw new HttpError(400, "Позиция видео указана некорректно.");
+          }
+          if (progress.video_completed_at) {
+            return sendJson(res, 200, {
+              completed: true,
+              eligibleToComplete: true,
+              blockedSeek: false,
+              watchedSeconds: Number(progress.video_position_seconds),
+              positionSeconds: Number(progress.video_position_seconds),
+              durationSeconds: traineeVideoDurationSeconds,
+              percent: Math.min(100, Math.floor(
+                Number(progress.video_position_seconds) / traineeVideoDurationSeconds * 100
+              ))
+            });
+          }
+          const now = Date.now();
+          const lastHeartbeat = Number(progress.video_heartbeat_at || now);
+          const elapsed = Math.min(15, Math.max(0, (now - lastHeartbeat) / 1000));
+          const lastPosition = Number(progress.video_last_position_seconds);
+          const reportedDelta = currentTime - lastPosition;
+          const serverPosition = Math.min(traineeVideoDurationSeconds, lastPosition + elapsed);
+          let nextPosition = Number(progress.video_position_seconds);
+          let anchorPosition = Math.min(currentTime, serverPosition);
+          let blockedSeek = false;
+          if (reportedDelta < -15.5) {
+            anchorPosition = Math.max(0, lastPosition - 15);
+            blockedSeek = true;
+          } else if (body.playing && reportedDelta > 0) {
+            if (currentTime > serverPosition + 1.5) {
+              anchorPosition = serverPosition;
+              nextPosition = Math.max(nextPosition, anchorPosition);
+              blockedSeek = true;
+            } else {
+              nextPosition = Math.max(nextPosition, Math.min(currentTime, serverPosition));
+            }
+          } else if (!body.playing && currentTime > lastPosition + 1.5) {
+            anchorPosition = lastPosition;
+            blockedSeek = true;
+          }
+          nextPosition = Math.min(nextPosition, traineeVideoDurationSeconds);
+          db.prepare(`UPDATE trainee_learning_progress SET video_position_seconds = ?,
+            video_last_position_seconds = ?, video_heartbeat_at = ?,
+            updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`)
+            .run(nextPosition, anchorPosition, now, user.id);
+          return sendJson(res, 200, {
+            eligibleToComplete: nextPosition >= traineeVideoDurationSeconds * 0.9,
+            blockedSeek,
+            positionSeconds: anchorPosition,
+            watchedSeconds: nextPosition,
+            durationSeconds: traineeVideoDurationSeconds,
+            percent: Math.min(100, Math.floor(nextPosition / traineeVideoDurationSeconds * 100))
+          });
+        }
+
+        if (pathname === "/api/trainee-path/video/complete" && req.method === "POST") {
+          const progress = requireTraineeLearningStage(db, user, 1);
+          if (!traineeVideoConfigured) throw new HttpError(503, "Видео-лекция пока не загружена.");
+          if (progress.video_completed_at) {
+            return sendJson(res, 200, { completed: true });
+          }
+          if (Number(progress.video_position_seconds) < traineeVideoDurationSeconds * 0.9) {
+            throw new HttpError(409, "Сначала просмотрите не менее 90% видео.");
+          }
+          const updated = db.prepare(`UPDATE trainee_learning_progress SET
+            video_completed_at = COALESCE(video_completed_at, CURRENT_TIMESTAMP),
+            updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND video_completed_at IS NULL
+              AND video_position_seconds >= ?`)
+            .run(user.id, traineeVideoDurationSeconds * 0.9);
+          if (updated.changes !== 1) {
+            throw new HttpError(409, "Не удалось подтвердить просмотр. Обновите маршрут и попробуйте снова.");
+          }
+          db.prepare(`INSERT INTO trainee_learning_events
+            (actor_id, target_user_id, event_type, details) VALUES (?, ?, 'video_completed', ?)`)
+            .run(user.id, user.id, `Видео просмотрено на ${Math.floor(
+              Number(progress.video_position_seconds) / traineeVideoDurationSeconds * 100
+            )}%. Подтверждено стажёром.`);
+          return sendJson(res, 200, { completed: true });
+        }
+
+        if (pathname === "/api/trainee-path/quiz/start" && req.method === "POST") {
+          requireTraineeLearningStage(db, user, 2);
+          const questionOrder = shuffled(traineeLearningQuestions.map((_, index) => index))
+            .map((questionIndex) => ({
+              questionIndex,
+              answerOrder: shuffled(traineeLearningQuestions[questionIndex].answers.map((_, index) => index))
+            }));
+          const attemptId = Number(db.prepare(`INSERT INTO trainee_quiz_attempts
+            (user_id, question_order_json) VALUES (?, ?)`)
+            .run(user.id, JSON.stringify(questionOrder)).lastInsertRowid);
+          return sendJson(res, 201, {
+            attemptId,
+            questions: questionOrder.map(({ questionIndex, answerOrder }, index) => ({
+              id: index,
+              question: traineeLearningQuestions[questionIndex].question,
+              answers: answerOrder.map((answerIndex) => traineeLearningQuestions[questionIndex].answers[answerIndex])
+            }))
+          });
+        }
+
+        if (pathname === "/api/trainee-path/quiz/submit" && req.method === "POST") {
+          requireTraineeLearningStage(db, user, 2);
+          const body = requireObject(await readJson(req));
+          const attemptId = Number(body.attemptId);
+          const selectedAnswers = body.answers;
+          const attempt = db.prepare(`SELECT * FROM trainee_quiz_attempts
+            WHERE id = ? AND user_id = ?`).get(attemptId, user.id);
+          if (!attempt || attempt.submitted_at) throw new HttpError(409, "Попытка теста не найдена или уже завершена.");
+          const questionOrder = JSON.parse(attempt.question_order_json);
+          if (!Array.isArray(selectedAnswers) || selectedAnswers.length !== questionOrder.length ||
+              selectedAnswers.some((answer) => !Number.isInteger(answer) || answer < 0 || answer > 3)) {
+            throw new HttpError(400, "Ответьте на каждый вопрос теста.");
+          }
+          const results = questionOrder.map(({ questionIndex, answerOrder }, index) => {
+            const question = traineeLearningQuestions[questionIndex];
+            const selectedIndex = answerOrder[selectedAnswers[index]];
+            return {
+              question: question.question,
+              selectedAnswer: question.answers[selectedIndex],
+              correctAnswer: question.answers[question.correct],
+              correct: selectedIndex === question.correct,
+              explanation: question.explanation
+            };
+          });
+          const score = results.filter((result) => result.correct).length;
+          const passed = score >= Math.ceil(questionOrder.length * 2 / 3);
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            db.prepare(`UPDATE trainee_quiz_attempts SET score = ?, passed = ?, answers_json = ?,
+              submitted_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ? AND submitted_at IS NULL`)
+              .run(score, passed ? 1 : 0, JSON.stringify(selectedAnswers), attemptId, user.id);
+            if (passed) {
+              db.prepare(`UPDATE trainee_learning_progress SET quiz_passed_at = CURRENT_TIMESTAMP,
+                quiz_score = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`)
+                .run(score, user.id);
+            }
+            db.prepare(`INSERT INTO trainee_learning_events
+              (actor_id, target_user_id, event_type, details) VALUES (?, ?, ?, ?)`)
+              .run(user.id, user.id, passed ? "quiz_passed" : "quiz_failed", `${score}/${questionOrder.length}`);
+            db.exec("COMMIT");
+          } catch (error) {
+            db.exec("ROLLBACK");
+            throw error;
+          }
+          return sendJson(res, 200, {
+            score,
+            total: questionOrder.length,
+            required: Math.ceil(questionOrder.length * 2 / 3),
+            passed,
+            results
+          });
+        }
+
+        if (pathname === "/api/trainee-path/case" && req.method === "GET") {
+          const progress = requireTraineeLearningStage(db, user, 4);
+          return sendJson(res, 200, { ...traineeLearningCase, status: progress.case_status,
+            decision: progress.case_decision,
+            reviewComment: progress.case_review_comment });
+        }
+
+        if (pathname === "/api/trainee-path/case" && req.method === "POST") {
+          const progress = requireTraineeLearningStage(db, user, 4);
+          if (progress.case_status === "accepted" || progress.case_status === "submitted") {
+            throw new HttpError(409, "Кейс уже принят или ожидает проверки.");
+          }
+          const body = requireObject(await readJson(req));
+          const decisionIndex = Number(body.decisionIndex);
+          if (!Number.isInteger(decisionIndex) || decisionIndex < 0 ||
+              decisionIndex >= traineeLearningCase.decisions.length) {
+            throw new HttpError(400, "Выберите решение по кейсу.");
+          }
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            db.prepare(`UPDATE trainee_learning_progress SET case_status = 'submitted',
+              case_decision = ?, case_conclusion = ?, case_review_comment = '',
+              case_reviewed_by = NULL, case_submitted_at = CURRENT_TIMESTAMP,
+              case_reviewed_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`)
+              .run(traineeLearningCase.decisions[decisionIndex], "", user.id);
+            db.prepare(`INSERT INTO trainee_learning_events
+              (actor_id, target_user_id, event_type, details) VALUES (?, ?, 'case_submitted', ?)`)
+              .run(user.id, user.id, "IC-кейс отправлен наставнику.");
+            db.prepare(`INSERT INTO portal_notifications
+              (user_id, notification_type, title, body, href)
+              SELECT id, 'trainee_case', 'Новый IC-кейс стажёра', ?, '/page/trainee-cases'
+              FROM users WHERE status = 'active'
+                AND role IN (${traineeCaseReviewerRoles.map(() => "?").join(",")})
+                AND id != ?`)
+              .run(`${user.display_name} отправил IC-кейс на проверку.`,
+                ...traineeCaseReviewerRoles, user.id);
+            db.exec("COMMIT");
+          } catch (error) {
+            db.exec("ROLLBACK");
+            throw error;
+          }
+          return sendJson(res, 201, { status: "submitted" });
+        }
+
+        if (pathname === "/api/trainee-path/cases/queue" && req.method === "GET") {
+          if (!traineeCaseReviewerRoles.includes(user.role)) {
+            throw new HttpError(403, "Очередь IC-кейсов доступна наставникам и руководству.");
+          }
+          const cases = db.prepare(`SELECT p.user_id, u.display_name, u.username, u.role,
+              p.case_decision, p.case_submitted_at
+            FROM trainee_learning_progress p JOIN users u ON u.id = p.user_id
+            WHERE p.case_status = 'submitted'
+            ORDER BY p.case_submitted_at`).all();
+          return sendJson(res, 200, { cases });
+        }
+
+        const traineeCaseReview = pathname.match(/^\/api\/trainee-path\/cases\/(\d+)\/review$/);
+        if (traineeCaseReview && req.method === "PATCH") {
+          if (!traineeCaseReviewerRoles.includes(user.role)) {
+            throw new HttpError(403, "Проверять IC-кейсы могут наставники и руководство.");
+          }
+          const body = requireObject(await readJson(req));
+          const targetUserId = Number(traineeCaseReview[1]);
+          const decision = String(body.decision || "");
+          const comment = String(body.comment || "").trim();
+          if (!["accepted", "returned"].includes(decision) ||
+              comment.length > 1000 || (decision === "returned" && comment.length < 4)) {
+            throw new HttpError(400, "Укажите решение и комментарий к возврату.");
+          }
+          const progress = db.prepare(`SELECT case_status FROM trainee_learning_progress
+            WHERE user_id = ?`).get(targetUserId);
+          if (!progress || progress.case_status !== "submitted") {
+            throw new HttpError(409, "Кейс уже рассмотрен или не найден.");
+          }
+          const updated = db.prepare(`UPDATE trainee_learning_progress SET case_status = ?,
+            case_review_comment = ?, case_reviewed_by = ?, case_reviewed_at = CURRENT_TIMESTAMP,
+            updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND case_status = 'submitted'`)
+            .run(decision, comment, user.id, targetUserId);
+          if (updated.changes !== 1) throw new HttpError(409, "Кейс успели рассмотреть параллельно.");
+          db.prepare(`INSERT INTO trainee_learning_events
+            (actor_id, target_user_id, event_type, details) VALUES (?, ?, ?, ?)`)
+            .run(user.id, targetUserId, `case_${decision}`, comment);
+          db.prepare(`INSERT INTO portal_notifications
+            (user_id, notification_type, title, body, href) VALUES (?, 'trainee_case', ?, ?, '/page/trainee-cases')`)
+            .run(targetUserId, decision === "accepted" ? "IC-кейс принят" : "IC-кейс возвращён",
+              decision === "accepted" ? "Наставник принял ваш разбор. Открыта заявка на повышение."
+                : `Исправьте и отправьте кейс повторно. Комментарий наставника: ${comment}`);
+          return sendJson(res, 200, { status: decision });
+        }
+
+        if (pathname === "/api/trainee-path/promotion" && req.method === "POST") {
+          const progress = requireTraineeLearningStage(db, user, 5);
+          if (progress.promotion_application_id) {
+            const existing = db.prepare("SELECT id, status FROM applications WHERE id = ?")
+              .get(progress.promotion_application_id);
+            if (existing?.status === "pending") {
+              return sendJson(res, 200, { applicationId: existing.id, status: existing.status, alreadySubmitted: true });
+            }
+          }
+          const promotionData = {
+            lawTests: careerLawExamSubjects,
+            traineeLearningVersion: 1,
+            videoCompletedAt: progress.video_completed_at,
+            quizScore: Number(progress.quiz_score),
+            caseAcceptedAt: progress.case_reviewed_at,
+            practiceSubmittedAt: new Date().toISOString()
+          };
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            const result = db.prepare(`INSERT INTO applications
+              (user_id, type, requested_role, stage_role, study_read_at, interview_status,
+                career_flow, details, promotion_data_json)
+              VALUES (?, 'exam', 'Юрист', 'Стажер КА', CURRENT_TIMESTAMP, 'not_required', 1, ?, ?)`)
+              .run(user.id, "Заявка на повышение после прохождения пяти этапов маршрута стажёра.",
+                JSON.stringify(promotionData));
+            const applicationId = Number(result.lastInsertRowid);
+            db.prepare(`UPDATE trainee_learning_progress SET promotion_application_id = ?,
+              updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`).run(applicationId, user.id);
+            db.prepare(`INSERT INTO application_history (application_id, actor_id, event_type, details)
+              VALUES (?, ?, 'created', ?)`)
+              .run(applicationId, user.id, "Заявка создана после прохождения маршрута обучения стажёра.");
+            db.prepare(`INSERT INTO trainee_learning_events
+              (actor_id, target_user_id, event_type, details) VALUES (?, ?, 'promotion_submitted', ?)`)
+              .run(user.id, user.id, `Заявка ${applicationId}`);
+            db.exec("COMMIT");
+            return sendJson(res, 201, { applicationId, status: "pending" });
+          } catch (error) {
+            db.exec("ROLLBACK");
+            throw error;
+          }
+        }
+
         if (pathname === "/api/career-path" && req.method === "GET") {
           if (!promotionPracticeStages.includes(user.role)) {
             throw new HttpError(403, "Пошаговый карьерный путь доступен стажёрам КА и юристам.");
@@ -5521,6 +6346,21 @@ ${examples}
         if (pathname === "/api/applications" && req.method === "GET") {
           const includeArchived = requestUrl.searchParams.get("archived") === "1";
           if (includeArchived && !hasGkaAccess(user)) throw new HttpError(403, "Архив заявок доступен только ГКА.");
+          const careerOnly = requestUrl.searchParams.get("career") === "1";
+          let careerFilter = "";
+          const careerFilterValues = [];
+          if (careerOnly) {
+            if (managementRoles.includes(user.role)) {
+              careerFilter = "AND a.type = 'exam' AND a.stage_role IN (?, ?)";
+              careerFilterValues.push("Стажер КА", "Юрист");
+            } else if (user.role === "Ст.Адвокат") {
+              careerFilter = "AND a.type = 'exam' AND a.stage_role = ?";
+              careerFilterValues.push("Стажер КА");
+            } else {
+              careerFilter = "AND a.type = 'exam' AND a.user_id = ?";
+              careerFilterValues.push(user.id);
+            }
+          }
           let rows = db.prepare(`SELECT a.*, u.display_name, u.username, u.role AS current_role,
               u.discord_username AS applicant_discord_username,
               assigned.id AS assigned_user_id,
@@ -5533,7 +6373,9 @@ ${examples}
             LEFT JOIN users assigned ON assigned.id = a.assigned_to
             LEFT JOIN users requested ON requested.id = a.requested_lawyer_id
             WHERE (? = 1 OR a.archived_at IS NULL)
-            ORDER BY a.created_at DESC LIMIT 300`).all(user.id, user.id, includeArchived ? 1 : 0);
+              ${careerFilter}
+            ORDER BY a.created_at DESC LIMIT 300`)
+            .all(user.id, user.id, includeArchived ? 1 : 0, ...careerFilterValues);
           if (!["ГКА", "ЗГКА"].includes(user.role)) {
             const citizenCase = (item) => ["citizen_help", "citizen_complaint"].includes(item.type);
             if (user.role === "Ст.Адвокат") rows = rows.filter((item) =>
@@ -6327,6 +7169,7 @@ ${examples}
               throw new HttpError(409, "Заявка на вступление больше не соответствует активному аккаунту гражданина.");
             }
             db.prepare("UPDATE users SET role = 'Стажер КА', status = 'active' WHERE id = ?").run(item.user_id);
+            getTraineeLearningProgress(db, item.user_id);
             recordEmploymentEvent(db, {
               userId: item.user_id, actorId: user.id, fromRole: applicant.role, toRole: "Стажер КА",
               fromStatus: applicant.status, toStatus: "active", details: "Заявка на вступление одобрена."
@@ -6337,6 +7180,15 @@ ${examples}
           if (body.status === "approved" && item.type === "exam") {
             const member = db.prepare("SELECT role FROM users WHERE id = ?").get(item.user_id);
             const stageRole = item.stage_role || member.role;
+            if (stageRole === "Стажер КА") {
+              const traineeProgress = getTraineeLearningProgress(db, item.user_id);
+              const passedSubjects = getCareerLawPasses(db, item.user_id, stageRole);
+              if (!traineeProgress.video_completed_at || !traineeProgress.quiz_passed_at ||
+                  careerLawExamSubjects.some((subject) => !passedSubjects.includes(subject)) ||
+                  traineeProgress.case_status !== "accepted") {
+                throw new HttpError(409, "Одобрить повышение стажёра можно только после всех пяти этапов обучения и принятого IC-кейса.");
+              }
+            }
             if (lawyerCareerPath) {
               if (member.role !== "Юрист" || item.requested_role !== nextRank["Юрист"]) {
                 throw new HttpError(409, "Заявка больше не соответствует текущей ступени участника.");
@@ -6565,6 +7417,7 @@ ${examples}
 
         if (pathname === "/api/exams/law-progress" && req.method === "GET") {
           if (user.role === citizenRole) throw new HttpError(403, "Тесты по законодательству доступны только сотрудникам Коллегии.");
+          if (user.role === "Стажер КА") requireTraineeLearningStage(db, user, 3);
           const available = careerLawExamRoles.includes(user.role);
           const passedSubjects = available ? getCareerLawPasses(db, user.id, user.role) : [];
           const path = promotionPracticeStages.includes(user.role)
@@ -6646,6 +7499,12 @@ ${examples}
           const isCodeTest = Boolean(subject);
           let track = user.role;
           if (track === citizenRole) throw new HttpError(403, "Проверка знаний доступна только сотрудникам Коллегии.");
+          if (user.role === "Стажер КА") {
+            requireTraineeLearningStage(db, user, 3);
+            if (!isCodeTest) {
+              throw new HttpError(403, "Стажёру доступны только тесты этапа обучения.");
+            }
+          }
           let attestation = null;
           let application = null;
           let questions;
@@ -6746,7 +7605,7 @@ ${examples}
             value: `${question.q}\nВаш ответ: ${question.a[answers[index]]}\nПравильный ответ: ${question.a[question.correct]}`,
             inline: false
           })).filter((_, index) => answers[index] !== questions[index].correct).slice(0, 20);
-          await deliverWebhook(
+          deliverWebhookInBackground(
             webhooks.exams,
             `Результат проверки знаний: ${score}/${questions.length}`,
             `${user.display_name} · ${track} · ${passed ? "тест пройден" : "тест не пройден"}`,
@@ -6756,7 +7615,7 @@ ${examples}
               ...answerFields
             ]
           );
-          await deliverWebhook(
+          deliverWebhookInBackground(
             webhooks.lawyerTest,
             passed ? "Проверка знаний пройдена" : "Проверка знаний не пройдена",
             `${user.display_name} · ${track} · ${score}/${questions.length}`,
@@ -6776,7 +7635,7 @@ ${examples}
               db.prepare(`UPDATE applications SET interview_status = 'waiting',
                 interview_ready_at = NULL, result = ? WHERE id = ?`)
                 .run(`Тест пройден: ${score}/${questions.length}. Ожидается обзвон и одобрение ГКА/ЗГКА.`, application.id);
-              await deliverWebhook(webhooks.logs, "Стажёр прошёл тест",
+              deliverWebhookInBackground(webhooks.logs, "Стажёр прошёл тест",
                 `${user.display_name} сдал тест стажёра: ${score}/${questions.length}. Роль пока не изменена; нужен обзвон и одобрение.`,
                 [
                   { name: "Участник", value: user.display_name, inline: true },
@@ -6832,7 +7691,44 @@ ${examples}
         }
 
         if (pathname === "/api/giveaway" && req.method === "GET") {
-          return sendJson(res, 200, getGiveawayLeaderboard(db));
+          return sendJson(res, 200, {
+            ...getGiveawayLeaderboard(db),
+            canManage: ["ГКА", "ЗГКА"].includes(user.role)
+          });
+        }
+
+        if (pathname === "/api/giveaway" && req.method === "POST") {
+          if (!["ГКА", "ЗГКА"].includes(user.role)) {
+            throw new HttpError(403, "Управлять конкурсом могут только ГКА и ЗГКА.");
+          }
+          const body = requireObject(await readJson(req));
+          const action = String(body.action || "");
+          const actorId = `portal:${user.id}`;
+          let commandAction;
+          let prizeAmount;
+          if (action === "start") {
+            prizeAmount = Number(body.prizeAmount);
+            if (!Number.isSafeInteger(prizeAmount) || prizeAmount < 1 || prizeAmount > 1000000000) {
+              throw new HttpError(400, "Укажите приз целым числом от 1 до 1 000 000 000.");
+            }
+            commandAction = "on";
+          } else if (action === "pause") {
+            commandAction = "stop";
+          } else if (action === "resume") {
+            const state = db.prepare("SELECT finished FROM giveaway_state WHERE id = 1").get();
+            if (Number(state.finished)) {
+              throw new HttpError(409, "Завершённый конкурс нельзя продолжить. Начните новую неделю.");
+            }
+            commandAction = "on";
+          } else if (action === "reset") {
+            commandAction = "reset";
+          } else if (action === "finish") {
+            commandAction = "done";
+          } else {
+            throw new HttpError(400, "Неизвестное действие конкурса.");
+          }
+          const message = applyGiveawayCommand(db, commandAction, actorId, prizeAmount);
+          return sendJson(res, 200, { message, ...getGiveawayLeaderboard(db) });
         }
 
         if (pathname === "/api/reserve" && req.method === "GET") {
@@ -7016,6 +7912,7 @@ ${examples}
           const metrics = evaluateAchievements(db, user.id);
           const profile = db.prepare(`SELECT id, display_name, role, discord_id, created_at, member_since, reattest_due,
               discord_username, discord_avatar_url, forum_profile_url, forum_profile_verified_at,
+              character_full_name, passport_number, member_position, phone_number, discord_email,
               profile_bio, profile_pinned_cases, profile_effect, profile_quote,
               (SELECT COUNT(*) FROM documents d WHERE d.user_id = users.id AND d.forum_status = 'approved') AS document_count,
               COALESCE(users.manual_lawsuits, 0) + (SELECT COUNT(*) FROM lawsuits l JOIN documents d ON d.id = l.document_id
@@ -7029,6 +7926,7 @@ ${examples}
               (SELECT COALESCE(AVG(r.rating),0) FROM lawyer_reviews r WHERE r.lawyer_id = users.id) AS average_rating
             FROM users WHERE id = ? AND status = 'active'`).get(user.id);
           if (!profile) throw new HttpError(404, "Профиль пользователя не найден.");
+          profile.member_position = profile.role;
           const promotionRows = db.prepare(`SELECT a.requested_role, a.stage_role, a.result, a.reviewed_at,
               reviewer.display_name AS reviewed_by
             FROM applications a LEFT JOIN users reviewer ON reviewer.id = a.reviewed_by
@@ -7073,16 +7971,47 @@ ${examples}
           return sendJson(res, 200, {
             profile, metrics, promotions: promotionRows, exams, attestations: attestationsForProfile,
             reprimands: reprimandsForProfile, tasks: tasksForProfile, achievements, awards, reviews, employmentHistory,
-            absences: absencesForProfile, reserve: reserveForProfile
+            absences: absencesForProfile, reserve: reserveForProfile,
+            memberProfileComplete: isRequiredMemberProfileComplete(profile)
           });
         }
 
         if (pathname === "/api/profile" && req.method === "PATCH") {
           const body = await readJson(req);
-          const hasForumProfileUpdate = Object.hasOwn(body, "forumProfileUrl");
+          const hasMemberProfileUpdate = Object.hasOwn(body, "memberProfile");
+          const memberProfileInput = hasMemberProfileUpdate ? requireObject(body.memberProfile) : null;
+          const hasForumProfileUpdate = Object.hasOwn(body, "forumProfileUrl") || hasMemberProfileUpdate;
+          const rawForumProfileUrl = hasMemberProfileUpdate
+            ? memberProfileInput.forumProfileUrl
+            : body.forumProfileUrl;
           const forumProfileUrl = hasForumProfileUpdate
-            ? validateForumProfileUrl(body.forumProfileUrl)
+            ? validateForumProfileUrl(rawForumProfileUrl)
             : null;
+          const characterFullName = hasMemberProfileUpdate
+            ? String(memberProfileInput.characterFullName || "").trim()
+            : "";
+          const passportNumber = hasMemberProfileUpdate
+            ? String(memberProfileInput.passportNumber || "").trim()
+            : "";
+          const memberPosition = user.role;
+          const phoneNumber = hasMemberProfileUpdate
+            ? String(memberProfileInput.phone || "").trim()
+            : "";
+          const discordEmail = hasMemberProfileUpdate
+            ? String(memberProfileInput.discordEmail || "").trim()
+            : "";
+          if (hasMemberProfileUpdate) {
+            const phoneDigits = phoneNumber.replace(/\D/g, "").length;
+            if (characterFullName.length < 3 || characterFullName.length > 100 ||
+                /[\u0000-\u001f\u007f]/.test(characterFullName) ||
+                passportNumber.length < 2 || passportNumber.length > 32 ||
+                /[\u0000-\u001f\u007f]/.test(passportNumber) ||
+                !/^[+\d().\-\s]{7,30}$/.test(phoneNumber) || phoneDigits < 7 || phoneDigits > 15 ||
+                !/^[A-Z0-9._%+-]+@sa\.com$/i.test(discordEmail) ||
+                !forumProfileUrl) {
+              throw new HttpError(400, "Заполните ФИО, паспорт, телефон, Discord-почту @sa.com и ссылку на профиль форума.");
+            }
+          }
           const profileBio = typeof body.profileBio === "string"
             ? body.profileBio.trim().slice(0, 700)
             : null;
@@ -7103,7 +8032,12 @@ ${examples}
           }
           const updates = [];
           const values = [];
-          if (forumProfileUrl !== null) {
+          if (hasMemberProfileUpdate) {
+            updates.push("character_full_name = ?", "passport_number = ?", "member_position = ?",
+              "phone_number = ?", "discord_email = ?");
+            values.push(characterFullName, passportNumber, memberPosition, phoneNumber, discordEmail);
+          }
+          if (forumProfileUrl !== null && forumProfileUrl !== user.forum_profile_url) {
             updates.push("forum_profile_url = ?", "forum_profile_verified_at = NULL", "forum_profile_verified_by = NULL");
             values.push(forumProfileUrl);
           }
@@ -7126,8 +8060,27 @@ ${examples}
           if (updates.length) {
             db.prepare(`UPDATE users SET ${updates.join(", ")} WHERE id = ?`).run(...values, user.id);
           }
+          const savedMemberProfile = db.prepare(`SELECT character_full_name, passport_number,
+              member_position, phone_number, discord_email, forum_profile_url
+            FROM users WHERE id = ?`).get(user.id);
           return sendJson(res, 200, {
             forumProfileUrl,
+            memberProfile: {
+              characterFullName: savedMemberProfile.character_full_name,
+              passportNumber: savedMemberProfile.passport_number,
+              position: user.role,
+              phone: savedMemberProfile.phone_number,
+              discordEmail: savedMemberProfile.discord_email,
+              forumProfileUrl: savedMemberProfile.forum_profile_url
+            },
+            memberProfileComplete: isRequiredMemberProfileComplete({
+              character_full_name: savedMemberProfile.character_full_name,
+              passport_number: savedMemberProfile.passport_number,
+              role: user.role,
+              phone_number: savedMemberProfile.phone_number,
+              discord_email: savedMemberProfile.discord_email,
+              forum_profile_url: savedMemberProfile.forum_profile_url
+            }),
             profileBio: profileBio ?? user.profile_bio,
             pinnedCases: pinnedCases ?? parseStoredJson(user.profile_pinned_cases, "закреплённые дела"),
             profileEffect: profileEffect ?? user.profile_effect,
@@ -7282,7 +8235,7 @@ ${examples}
 
         if (pathname === "/api/members" && req.method === "GET") {
           if (!["ГКА", "ЗГКА"].includes(user.role)) throw new HttpError(403, "Нет доступа к составу.");
-          const members = db.prepare(`SELECT id, username, display_name, email, role, status, created_at, reattest_due, last_login,
+          const members = db.prepare(`SELECT id, username, display_name, email, role, status, created_at, reattest_due, last_login, version,
             discord_id, discord_username, discord_avatar_url, forum_profile_url, forum_profile_verified_at, member_since,
             (SELECT COUNT(*) FROM documents WHERE user_id = users.id AND forum_status = 'approved') AS document_count,
             COALESCE(users.manual_lawsuits, 0) + (SELECT COUNT(*) FROM lawsuits l JOIN documents d ON d.id = l.document_id
@@ -7296,17 +8249,411 @@ ${examples}
           return sendJson(res, 200, { members });
         }
 
+        if (pathname === "/api/personnel-audits" && req.method === "GET") {
+          if (!managementRoles.includes(user.role)) {
+            throw new HttpError(403, "Просматривать кадровый аудит может только руководство.");
+          }
+          expirePersonnelVacations(db);
+          const weekStart = personnelAuditWeekStart();
+          const members = db.prepare(`SELECT users.id, users.username, users.display_name, users.email,
+              users.role, users.status, users.vacation_until, users.created_at, users.reattest_due, users.last_login,
+              users.member_since, users.version AS member_version,
+              (SELECT COUNT(*) FROM documents d WHERE d.user_id = users.id
+                AND d.forum_status = 'approved' AND d.created_at >= ?) AS week_documents,
+              (SELECT COUNT(*) FROM lawsuits l WHERE l.user_id = users.id
+                AND l.status != 'rejected' AND l.created_at >= ?) AS week_lawsuits,
+              (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = users.id
+                AND ar.report_type = 'call' AND ar.status = 'approved' AND ar.occurred_at >= ?) AS week_calls,
+              (SELECT COUNT(*) FROM reprimands r WHERE r.user_id = users.id
+                AND r.revoked_at IS NULL AND r.created_at >= ?) AS week_reprimands,
+              (SELECT MAX(COALESCE(a.reviewed_at, a.created_at)) FROM personnel_audits a
+                WHERE a.user_id = users.id) AS last_audit_at,
+              current_audit.id AS audit_id, current_audit.status AS audit_status,
+              current_audit.comment AS audit_comment, current_audit.criteria_json,
+              current_audit.version AS audit_version, current_audit.recommendation AS saved_recommendation
+            FROM users
+            LEFT JOIN personnel_audits current_audit
+              ON current_audit.user_id = users.id AND current_audit.week_start = ?
+            WHERE users.role != ?
+            ORDER BY CASE users.role
+              WHEN 'Губернатор' THEN 0 WHEN 'ГКА' THEN 1 WHEN 'ЗГКА' THEN 2 WHEN 'Ст.Адвокат' THEN 3
+              WHEN 'Адвокат' THEN 4 WHEN 'Юрист' THEN 5 WHEN 'Стажер КА' THEN 6 ELSE 7 END,
+              CASE users.status WHEN 'active' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,
+              users.display_name COLLATE NOCASE`)
+            .all(weekStart, weekStart, weekStart, weekStart, weekStart, citizenRole)
+            .map((member) => {
+              const { score, recommendation } = personnelAuditScoreForRole(member.role, {
+                documents: member.week_documents,
+                lawsuits: member.week_lawsuits,
+                calls: member.week_calls,
+                reprimands: member.week_reprimands
+              });
+              return {
+                ...member,
+                score,
+                recommendation: member.audit_status === "approved"
+                  ? member.saved_recommendation
+                  : recommendation,
+                criteria: parseStoredJson(member.criteria_json || "{}", "критерии кадрового аудита")
+              };
+            });
+          return sendJson(res, 200, {
+            weekStart,
+            formula: personnelAuditFormula,
+            members,
+            events: db.prepare(`SELECT e.id, e.audit_id, e.target_user_id, e.event_type, e.decision,
+                e.score, e.comment, e.created_at, actor.display_name AS actor_name,
+                target.display_name AS target_name
+              FROM personnel_audit_events e
+              LEFT JOIN users actor ON actor.id = e.actor_id
+              LEFT JOIN users target ON target.id = e.target_user_id
+              ORDER BY e.id DESC LIMIT 100`).all()
+          });
+        }
+
+        if (pathname === "/api/personnel-audits/auto" && req.method === "POST") {
+          if (!managementRoles.includes(user.role)) {
+            throw new HttpError(403, "Запускать кадровый аудит может только руководство.");
+          }
+          const weekStart = personnelAuditWeekStart();
+          const members = db.prepare(`SELECT id, role,
+              (SELECT COUNT(*) FROM documents d WHERE d.user_id = users.id
+                AND d.forum_status = 'approved' AND d.created_at >= ?) AS documents,
+              (SELECT COUNT(*) FROM lawsuits l WHERE l.user_id = users.id
+                AND l.status != 'rejected' AND l.created_at >= ?) AS lawsuits,
+              (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = users.id
+                AND ar.report_type = 'call' AND ar.status = 'approved' AND ar.occurred_at >= ?) AS calls,
+              (SELECT COUNT(*) FROM reprimands r WHERE r.user_id = users.id
+                AND r.revoked_at IS NULL AND r.created_at >= ?) AS reprimands
+            FROM users WHERE status = 'active' AND role != ? ORDER BY id`)
+            .all(weekStart, weekStart, weekStart, weekStart, citizenRole);
+          const upsertAudit = db.prepare(`INSERT INTO personnel_audits
+              (user_id, week_start, score, recommendation, created_by)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, week_start) DO UPDATE SET
+              score = excluded.score, recommendation = excluded.recommendation,
+              comment = '', criteria_json = '{}', created_by = excluded.created_by,
+              reviewed_by = NULL, reviewed_at = NULL, status = 'pending',
+              version = personnel_audits.version + 1, updated_at = CURRENT_TIMESTAMP
+            WHERE personnel_audits.status != 'approved'`);
+          let processed = 0;
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            for (const member of members) {
+              const { score, recommendation } = personnelAuditScoreForRole(member.role, member);
+              processed += upsertAudit.run(
+                member.id, weekStart, score, recommendation, user.id
+              ).changes;
+            }
+            recordPersonnelAuditEvent(db, {
+              actorId: user.id,
+              targetUserId: user.id,
+              eventType: "auto_audit",
+              comment: `Автоаудит недели ${weekStart}: обновлено ${processed} записей.`
+            });
+            db.exec("COMMIT");
+          } catch (error) {
+            db.exec("ROLLBACK");
+            throw error;
+          }
+          return sendJson(res, 200, { weekStart, processed, skippedApproved: members.length - processed });
+        }
+
+        if (pathname === "/api/personnel-audits/approve" && req.method === "POST") {
+          if (!managementRoles.includes(user.role)) {
+            throw new HttpError(403, "Утверждать кадровые решения может только руководство.");
+          }
+          const body = requireObject(await readJson(req));
+          const ids = Array.isArray(body.audits) ? body.audits : [];
+          if (!ids.length || ids.length > 100) {
+            throw new HttpError(400, "Выберите от 1 до 100 решений для утверждения.");
+          }
+          const selections = ids.map((item) => ({
+            id: Number(item?.id),
+            version: Number(item?.version)
+          }));
+          if (selections.some((item) => !Number.isSafeInteger(item.id) || item.id < 1 ||
+              !Number.isSafeInteger(item.version) || item.version < 1) ||
+              new Set(selections.map((item) => item.id)).size !== selections.length) {
+            throw new HttpError(400, "Список решений или версии записей указаны некорректно.");
+          }
+          const approved = [];
+          const skipped = [];
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            for (const selection of selections) {
+              const audit = db.prepare(`SELECT a.id, a.user_id, a.week_start, a.recommendation, a.status,
+                  a.score, a.comment, a.version, target.role AS target_role
+                FROM personnel_audits a LEFT JOIN users target ON target.id = a.user_id
+                WHERE a.id = ?`).get(selection.id);
+              if (!audit) {
+                skipped.push({ id: selection.id, reason: "Запись не найдена." });
+                continue;
+              }
+              if (Number(audit.user_id) === Number(user.id)) {
+                skipped.push({ id: selection.id, reason: "Нельзя утвердить решение для себя." });
+                continue;
+              }
+              if (audit.target_role && !canManagePersonnelTarget(user, audit.target_role)) {
+                skipped.push({ id: selection.id, reason: "Нельзя утверждать решение сотрудника выше вашей должности." });
+                continue;
+              }
+              if (audit.recommendation === "Выговор" || audit.recommendation === "Уволить") {
+                skipped.push({ id: selection.id, reason: "Требуется индивидуальное утверждение." });
+                continue;
+              }
+              if (["ГКА", "ЗГКА"].includes(audit.target_role) &&
+                  ["Предупреждение", "Выговор", "Уволить"].includes(audit.recommendation)) {
+                skipped.push({ id: selection.id, reason: "К руководству нельзя применять дисциплинарные решения." });
+                continue;
+              }
+              if (audit.version !== selection.version) {
+                throw new HttpError(409, `Запись #${audit.id} уже изменена. Обновите список и повторите действие.`);
+              }
+              if (audit.status !== "pending" || audit.week_start !== personnelAuditWeekStart()) {
+                skipped.push({ id: selection.id, reason: "Решение уже обработано или относится к другой неделе." });
+                continue;
+              }
+              const changed = db.prepare(`UPDATE personnel_audits SET status = 'approved',
+                  reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP,
+                  version = version + 1, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND version = ? AND status = 'pending'`)
+                .run(user.id, audit.id, selection.version);
+              if (changed.changes !== 1) {
+                throw new HttpError(409, `Запись #${audit.id} изменена другим руководителем. Обновите список.`);
+              }
+              recordPersonnelAuditEvent(db, {
+                auditId: audit.id,
+                actorId: user.id,
+                targetUserId: audit.user_id,
+                eventType: "decision_approved",
+                decision: audit.recommendation,
+                score: audit.score,
+                comment: audit.comment
+              });
+              approved.push(audit.id);
+            }
+            db.exec("COMMIT");
+          } catch (error) {
+            db.exec("ROLLBACK");
+            throw error;
+          }
+          return sendJson(res, 200, { approved, skipped });
+        }
+
+        const personnelAuditRoute = pathname.match(/^\/api\/personnel-audits\/(\d+)$/);
+        if (personnelAuditRoute && req.method === "PATCH") {
+          if (!managementRoles.includes(user.role)) {
+            throw new HttpError(403, "Редактировать кадровое решение может только руководство.");
+          }
+          const body = requireObject(await readJson(req));
+          const auditId = Number(personnelAuditRoute[1]);
+          const audit = db.prepare("SELECT * FROM personnel_audits WHERE id = ?").get(auditId);
+          if (!audit) throw new HttpError(404, "Запись кадрового аудита не найдена.");
+          const targetRole = db.prepare("SELECT role FROM users WHERE id = ?").get(audit.user_id)?.role;
+          if (Number(audit.user_id) === Number(user.id)) {
+            throw new HttpError(409, "Нельзя применять кадровое решение к самому себе.");
+          }
+          if (targetRole && !canManagePersonnelTarget(user, targetRole)) {
+            throw new HttpError(403, "Нельзя изменять решение сотрудника выше вашей должности.");
+          }
+          if (audit.status !== "pending" || audit.week_start !== personnelAuditWeekStart()) {
+            throw new HttpError(409, "Это решение уже утверждено или относится к другой неделе.");
+          }
+          const expectedVersion = Number(body.version);
+          if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+            throw new HttpError(400, "Для сохранения решения нужна актуальная версия записи.");
+          }
+          if (audit.version !== expectedVersion) {
+            throw new HttpError(409, "Запись уже изменена другим руководителем. Обновите список.");
+          }
+          const decision = String(body.decision || audit.recommendation);
+          if (!personnelAuditRecommendations.some((item) => item.decision === decision)) {
+            throw new HttpError(400, "Выберите допустимое кадровое решение.");
+          }
+          if (["ГКА", "ЗГКА"].includes(targetRole) &&
+              ["Предупреждение", "Выговор", "Уволить"].includes(decision)) {
+            throw new HttpError(403, "К руководству нельзя применять дисциплинарные решения.");
+          }
+          const comment = body.comment === undefined ? audit.comment : String(body.comment).trim();
+          if (comment.length > 1000) throw new HttpError(400, "Комментарий не должен превышать 1000 символов.");
+          const criteria = body.criteria === undefined
+            ? parseStoredJson(audit.criteria_json, "критерии кадрового аудита")
+            : body.criteria;
+          const criterionNames = ["discipline", "activity", "documents", "rpQuality"];
+          if (!criteria || typeof criteria !== "object" || Array.isArray(criteria) ||
+              criterionNames.some((name) => !Number.isInteger(criteria[name]) ||
+                criteria[name] < 1 || criteria[name] > 5)) {
+            throw new HttpError(400, "Оцените все четыре критерия по шкале от 1 до 5.");
+          }
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            const changed = db.prepare(`UPDATE personnel_audits SET recommendation = ?, comment = ?,
+                criteria_json = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP
+              WHERE id = ? AND version = ? AND status = 'pending'`)
+              .run(decision, comment, JSON.stringify(criteria), audit.id, expectedVersion);
+            if (changed.changes !== 1) {
+              throw new HttpError(409, "Запись уже изменена другим руководителем. Обновите список.");
+            }
+            recordPersonnelAuditEvent(db, {
+              auditId: audit.id,
+              actorId: user.id,
+              targetUserId: audit.user_id,
+              eventType: "decision_edited",
+              decision,
+              score: audit.score,
+              comment
+            });
+            db.exec("COMMIT");
+          } catch (error) {
+            db.exec("ROLLBACK");
+            throw error;
+          }
+          return sendJson(res, 200, { ok: true, version: expectedVersion + 1 });
+        }
+
+        const personnelAuditApprovalRoute = pathname.match(/^\/api\/personnel-audits\/(\d+)\/approve$/);
+        if (personnelAuditApprovalRoute && req.method === "POST") {
+          if (!managementRoles.includes(user.role)) {
+            throw new HttpError(403, "Утверждать кадровое решение может только руководство.");
+          }
+          const body = requireObject(await readJson(req));
+          const auditId = Number(personnelAuditApprovalRoute[1]);
+          const audit = db.prepare("SELECT * FROM personnel_audits WHERE id = ?").get(auditId);
+          if (!audit) throw new HttpError(404, "Запись кадрового аудита не найдена.");
+          const targetRole = db.prepare("SELECT role FROM users WHERE id = ?").get(audit.user_id)?.role;
+          if (Number(audit.user_id) === Number(user.id)) {
+            throw new HttpError(409, "Нельзя утвердить кадровое решение для самого себя.");
+          }
+          if (targetRole && !canManagePersonnelTarget(user, targetRole)) {
+            throw new HttpError(403, "Нельзя утверждать решение сотрудника выше вашей должности.");
+          }
+          if (["ГКА", "ЗГКА"].includes(targetRole) &&
+              ["Предупреждение", "Выговор", "Уволить"].includes(audit.recommendation)) {
+            throw new HttpError(403, "К руководству нельзя применять дисциплинарные решения.");
+          }
+          const expectedVersion = Number(body.version);
+          if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+            throw new HttpError(400, "Для утверждения нужна актуальная версия записи.");
+          }
+          if (audit.version !== expectedVersion || audit.status !== "pending" ||
+              audit.week_start !== personnelAuditWeekStart()) {
+            throw new HttpError(409, "Решение изменено или уже обработано. Обновите список.");
+          }
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            const changed = db.prepare(`UPDATE personnel_audits SET status = 'approved',
+                reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP,
+                version = version + 1, updated_at = CURRENT_TIMESTAMP
+              WHERE id = ? AND version = ? AND status = 'pending'`)
+              .run(user.id, audit.id, expectedVersion);
+            if (changed.changes !== 1) {
+              throw new HttpError(409, "Решение изменено другим руководителем. Обновите список.");
+            }
+            recordPersonnelAuditEvent(db, {
+              auditId: audit.id,
+              actorId: user.id,
+              targetUserId: audit.user_id,
+              eventType: "decision_approved",
+              decision: audit.recommendation,
+              score: audit.score,
+              comment: audit.comment
+            });
+            db.exec("COMMIT");
+          } catch (error) {
+            db.exec("ROLLBACK");
+            throw error;
+          }
+          return sendJson(res, 200, { ok: true, version: expectedVersion + 1 });
+        }
+
+        const memberVacationRoute = pathname.match(/^\/api\/members\/(\d+)\/vacation$/);
+        if (memberVacationRoute && req.method === "PATCH") {
+          if (!managementRoles.includes(user.role)) {
+            throw new HttpError(403, "Оформлять отпуск могут только ГКА и ЗГКА.");
+          }
+          const body = requireObject(await readJson(req));
+          const memberId = Number(memberVacationRoute[1]);
+          const until = String(body.until || "");
+          const dateMatch = until.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+          const expectedVersion = Number(body.expectedVersion);
+          if (!dateMatch || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+            throw new HttpError(400, "Укажите дату возвращения и актуальную версию записи сотрудника.");
+          }
+          const [year, month, day] = dateMatch.slice(1).map(Number);
+          const checkedDate = new Date(Date.UTC(year, month - 1, day));
+          if (checkedDate.toISOString().slice(0, 10) !== until || until <= dateInTimeZone()) {
+            throw new HttpError(400, "Дата возвращения должна быть корректной и позже сегодняшней даты по Москве.");
+          }
+          expirePersonnelVacations(db);
+          const member = db.prepare(`SELECT id, display_name, role, status, version, vacation_until
+            FROM users WHERE id = ?`).get(memberId);
+          if (!member || member.role === citizenRole) throw new HttpError(404, "Активный сотрудник не найден.");
+          if (memberId === Number(user.id)) throw new HttpError(409, "Нельзя оформить отпуск для собственного аккаунта.");
+          if (member.status !== "active") throw new HttpError(409, "Отпуск можно оформить только активному сотруднику.");
+          if (!canManagePersonnelTarget(user, member.role)) {
+            throw new HttpError(403, "Нельзя менять отпуск сотрудника выше вашей должности.");
+          }
+          if (Number(member.version) !== expectedVersion) {
+            throw new HttpError(409, "Запись сотрудника уже изменена. Обновите список перед оформлением отпуска.");
+          }
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            const changed = db.prepare(`UPDATE users SET vacation_until = ?, version = version + 1
+              WHERE id = ? AND version = ?`).run(until, memberId, expectedVersion);
+            if (changed.changes !== 1) {
+              throw new HttpError(409, "Запись сотрудника изменена другим руководителем. Обновите список.");
+            }
+            recordPersonnelAuditEvent(db, {
+              actorId: user.id,
+              targetUserId: memberId,
+              eventType: member.vacation_until ? "vacation_updated" : "vacation_started",
+              comment: `Отпуск до ${until}; снятие в 00:00 ${personnelVacationTimeZone}.`
+            });
+            db.exec("COMMIT");
+          } catch (error) {
+            db.exec("ROLLBACK");
+            throw error;
+          }
+          await notifyPortalUser({
+            userId: memberId,
+            type: "vacation",
+            title: "Оформлен отпуск",
+            body: `Отпуск до ${until}. Он завершится в 00:00 по Москве в указанную дату.`,
+            href: "/page/audit",
+            sendDiscord: false
+          });
+          return sendJson(res, 200, { vacationUntil: until, version: expectedVersion + 1 });
+        }
+
         const passwordResetRoute = pathname.match(/^\/api\/members\/(\d+)\/reset-password$/);
         if (passwordResetRoute && req.method === "POST") {
           if (!hasGkaAccess(user)) throw new HttpError(403, "Создать код восстановления может только ГКА.");
           const memberId = Number(passwordResetRoute[1]);
-          const member = db.prepare("SELECT id, display_name FROM users WHERE id = ?").get(memberId);
+          const member = db.prepare("SELECT id, display_name, role FROM users WHERE id = ?").get(memberId);
           if (!member) throw new HttpError(404, "Участник не найден.");
+          if (memberId === Number(user.id)) throw new HttpError(409, "Нельзя создать код восстановления для собственного аккаунта.");
+          if (!canManagePersonnelTarget(user, member.role)) {
+            throw new HttpError(403, "Нельзя выдать код восстановления сотруднику выше вашей должности.");
+          }
           const code = randomBytes(32).toString("base64url");
-          db.prepare("UPDATE password_resets SET used_at = CURRENT_TIMESTAMP WHERE user_id = ? AND used_at IS NULL")
-            .run(memberId);
-          db.prepare("INSERT INTO password_resets (token_hash,user_id,created_by,expires_at) VALUES (?,?,?,?)")
-            .run(hashToken(code), memberId, user.id, Date.now() + 30 * 60 * 1000);
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            db.prepare("UPDATE password_resets SET used_at = CURRENT_TIMESTAMP WHERE user_id = ? AND used_at IS NULL")
+              .run(memberId);
+            db.prepare("INSERT INTO password_resets (token_hash,user_id,created_by,expires_at) VALUES (?,?,?,?)")
+              .run(hashToken(code), memberId, user.id, Date.now() + 30 * 60 * 1000);
+            recordPersonnelAuditEvent(db, {
+              actorId: user.id,
+              targetUserId: memberId,
+              eventType: "recovery_code_issued",
+              comment: `Выдан одноразовый код восстановления для ${member.display_name}.`
+            });
+            db.exec("COMMIT");
+          } catch (error) {
+            db.exec("ROLLBACK");
+            throw error;
+          }
           const logWarning = await deliverWebhook(webhooks.logs, "Выдан код восстановления", `${user.display_name} подготовил одноразовый код восстановления для ${member.display_name}.`);
           return sendJson(res, 201, { code, expiresAt: Date.now() + 30 * 60 * 1000, logWarning });
         }
@@ -7338,6 +8685,13 @@ ${examples}
           if (memberId === Number(user.id)) throw new HttpError(409, "Нельзя удалить текущий аккаунт.");
           const member = db.prepare("SELECT * FROM users WHERE id = ?").get(memberId);
           if (!member) throw new HttpError(404, "Аккаунт не найден.");
+          if (body.expectedVersion !== undefined &&
+              Number(body.expectedVersion) !== Number(member.version)) {
+            throw new HttpError(409, "Запись сотрудника уже изменена. Обновите список перед увольнением.");
+          }
+          if (!canManagePersonnelTarget(user, member.role)) {
+            throw new HttpError(403, "Нельзя уволить сотрудника выше вашей должности.");
+          }
           if (member.role === "ГКА" && member.status === "active" && !hasGkaAccess(user) &&
               !db.prepare("SELECT 1 FROM users WHERE id != ? AND role = 'ГКА' AND status = 'active' LIMIT 1").get(memberId)) {
             throw new HttpError(409, "Нельзя удалить последнего активного ГКА без полного доступа управления.");
@@ -7345,6 +8699,19 @@ ${examples}
 
           db.exec("BEGIN IMMEDIATE");
           try {
+            if (body.expectedVersion !== undefined) {
+              const latest = db.prepare("SELECT version FROM users WHERE id = ?").get(memberId);
+              if (!latest || Number(latest.version) !== Number(body.expectedVersion)) {
+                throw new HttpError(409, "Запись сотрудника изменена другим руководителем. Обновите список.");
+              }
+            }
+            recordPersonnelAuditEvent(db, {
+              actorId: user.id,
+              targetUserId: member.id,
+              eventType: "dismissed",
+              decision: "Уволить",
+              comment: reason
+            });
             permanentlyDeleteUser(memberId);
             if (db.prepare("SELECT 1 FROM users WHERE id = ?").get(memberId)) {
               throw new Error("Не удалось удалить аккаунт.");
@@ -7373,18 +8740,31 @@ ${examples}
           if (reason.length < 4 || reason.length > 1000) {
             throw new HttpError(400, "Укажите общую причину длиной от 4 до 1000 символов.");
           }
-          if (body.confirmation !== "УДАЛИТЬ ВСЕ") {
-            throw new HttpError(400, "Для подтверждения введите «УДАЛИТЬ ВСЕ».");
+          if (body.confirmation !== "УДАЛИТЬ") {
+            throw new HttpError(400, "Для подтверждения введите слово «УДАЛИТЬ».");
           }
           const canDismissGovernor = hasFullGkaAccess(user);
           const members = db.prepare(`SELECT * FROM users
             WHERE id != ? AND (? = 1 OR id != ?) ORDER BY id`)
             .all(user.id, canDismissGovernor ? 1 : 0, governorUserId);
           if (!members.length) return sendJson(res, 200, { deletedCount: 0, warnings: [] });
+          const protectedMember = members.find((member) => !canManagePersonnelTarget(user, member.role));
+          if (protectedMember) {
+            throw new HttpError(403, `Нельзя массово удалить сотрудника выше вашей должности: ${protectedMember.display_name}.`);
+          }
 
           db.exec("BEGIN IMMEDIATE");
           try {
-            for (const member of members) permanentlyDeleteUser(member.id);
+            for (const member of members) {
+              recordPersonnelAuditEvent(db, {
+                actorId: user.id,
+                targetUserId: member.id,
+                eventType: "mass_dismissed",
+                decision: "Уволить",
+                comment: reason
+              });
+              permanentlyDeleteUser(member.id);
+            }
             const remaining = db.prepare(`SELECT COUNT(*) AS count FROM users
               WHERE id != ? AND (? = 1 OR id != ?)`)
               .get(user.id, canDismissGovernor ? 1 : 0, governorUserId).count;
@@ -7419,6 +8799,17 @@ ${examples}
           const memberId = Number(memberRoute[1]);
           const member = db.prepare("SELECT * FROM users WHERE id = ?").get(memberId);
           if (!member) throw new HttpError(404, "Участник не найден.");
+          const hasUpdates = ["role", "status", "displayName", "memberSince", "forumProfileVerified"]
+            .some((key) => Object.hasOwn(body, key));
+          const expectedVersion = body.expectedVersion === undefined
+            ? Number(member.version)
+            : Number(body.expectedVersion);
+          if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+            throw new HttpError(400, "Версия записи участника указана некорректно.");
+          }
+          if (expectedVersion !== Number(member.version)) {
+            throw new HttpError(409, "Запись сотрудника уже изменена. Обновите список перед сохранением.");
+          }
           if (member.role === "ГКА" && !hasGkaAccess(user) &&
               (body.role !== undefined || body.status !== undefined)) {
             throw new HttpError(403, "Изменять должность или статус ГКА может только ГКА с полным доступом.");
@@ -7426,6 +8817,11 @@ ${examples}
           if (body.role !== undefined && !roles.includes(body.role)) throw new HttpError(400, "Неизвестная роль.");
           if (body.role === governorRole && memberId !== governorUserId) {
             throw new HttpError(400, "Роль «Губернатор» может быть назначена только аккаунту #43.");
+          }
+          if ((body.role !== undefined || body.status !== undefined) &&
+              (!canManagePersonnelTarget(user, member.role) ||
+               (body.role !== undefined && !canManagePersonnelTarget(user, body.role)))) {
+            throw new HttpError(403, "Нельзя изменять должность или статус сотрудника выше вашей должности.");
           }
           if (body.status !== undefined && !["pending", "active", "suspended"].includes(body.status)) {
             throw new HttpError(400, "Неизвестный статус аккаунта.");
@@ -7460,6 +8856,13 @@ ${examples}
           }
           db.exec("BEGIN IMMEDIATE");
           try {
+          if (hasUpdates) {
+            const versionUpdate = db.prepare("UPDATE users SET version = version + 1 WHERE id = ? AND version = ?")
+              .run(memberId, expectedVersion);
+            if (versionUpdate.changes !== 1) {
+              throw new HttpError(409, "Запись сотрудника изменена другим руководителем. Обновите список.");
+            }
+          }
           if (body.role !== undefined) {
             db.prepare("UPDATE users SET role = ? WHERE id = ?").run(body.role, memberId);
           }
@@ -7485,6 +8888,33 @@ ${examples}
                 : body.status === "active" && member.status !== "active" ? "Доступ сотрудника восстановлен руководством."
                   : body.role !== undefined ? "Должность изменена руководством." : ""
             });
+            if (body.role !== undefined || body.status !== undefined) {
+              recordPersonnelAuditEvent(db, {
+                actorId: user.id,
+                targetUserId: memberId,
+                eventType: body.status === "suspended" ? "suspended"
+                  : body.status === "active" && member.status !== "active" ? "reinstated"
+                    : "role_changed",
+                decision: body.role !== undefined ? `${member.role} → ${body.role}` : body.status || "",
+                comment: body.status === "suspended" ? "Доступ сотрудника приостановлен."
+                  : body.status === "active" && member.status !== "active" ? "Доступ сотрудника восстановлен."
+                    : "Должность изменена."
+              });
+            }
+            const profileChanges = [
+              displayName !== undefined && displayName !== member.display_name ? `имя: ${member.display_name} → ${displayName}` : "",
+              memberSince !== undefined && memberSince !== member.member_since
+                ? `дата вступления: ${member.member_since || "не указана"} → ${memberSince || "не указана"}` : "",
+              body.forumProfileVerified !== undefined ? `профиль форума: ${body.forumProfileVerified ? "подтвержден" : "не подтвержден"}` : ""
+            ].filter(Boolean).join("; ");
+            if (profileChanges) {
+              recordPersonnelAuditEvent(db, {
+                actorId: user.id,
+                targetUserId: memberId,
+                eventType: "member_profile_updated",
+                comment: profileChanges
+              });
+            }
             db.exec("COMMIT");
           } catch (error) {
             db.exec("ROLLBACK");
@@ -7558,18 +8988,37 @@ ${examples}
           if (!target || target.role === citizenRole || target.status !== "active") {
             throw new HttpError(404, "Активный сотрудник не найден.");
           }
-          if (target.role === "ГКА" && !hasGkaAccess(user)) {
-            throw new HttpError(403, "ЗГКА не может выдать выговор Главе Коллегии.");
+          if (["ГКА", "ЗГКА"].includes(target.role)) {
+            throw new HttpError(403, "Дисциплинарные взыскания нельзя применять к ГКА и ЗГКА.");
+          }
+          if (target.id === Number(user.id)) {
+            throw new HttpError(409, "Нельзя выдать выговор самому себе.");
           }
           const [photo] = parseApplicationAttachments([body.photo]);
           if (!photo || !photo.contentType.startsWith("image/")) {
             throw new HttpError(400, "К выговору нужно приложить фотографию в формате JPG, PNG или WebP.");
           }
-          const insert = db.prepare(`INSERT INTO reprimands
-            (user_id, issued_by, reason, photo_name, photo_type, photo)
-            VALUES (?, ?, ?, ?, ?, ?)`)
-            .run(target.id, user.id, reason, photo.name, photo.contentType, photo.content);
-          const id = Number(insert.lastInsertRowid);
+          db.exec("BEGIN IMMEDIATE");
+          let reprimandId;
+          try {
+            const insert = db.prepare(`INSERT INTO reprimands
+              (user_id, issued_by, reason, photo_name, photo_type, photo)
+              VALUES (?, ?, ?, ?, ?, ?)`)
+              .run(target.id, user.id, reason, photo.name, photo.contentType, photo.content);
+            reprimandId = Number(insert.lastInsertRowid);
+            recordPersonnelAuditEvent(db, {
+              actorId: user.id,
+              targetUserId: target.id,
+              eventType: "reprimand_issued",
+              decision: "Выговор",
+              comment: reason
+            });
+            db.exec("COMMIT");
+          } catch (error) {
+            db.exec("ROLLBACK");
+            throw error;
+          }
+          const id = reprimandId;
           await notifyPortalUser({
             userId: target.id,
             type: "reprimand",
@@ -7977,6 +9426,23 @@ ${examples}
               if (warning) warnings.push(warning);
             }
           }
+          const missingReportMessages = formatWeeklyMissingReports(activitySummary);
+          if (missingReportMessages.length && !webhooks.weeklyMissingReports) {
+            warnings.push("Webhook списка сотрудников без отчёта о вызовах не настроен.");
+          } else if (missingReportMessages.length) {
+            for (const [index, description] of missingReportMessages.entries()) {
+              const suffix = missingReportMessages.length > 1 ? ` · ${index + 1}/${missingReportMessages.length}` : "";
+              const warning = await deliverWebhook(
+                webhooks.weeklyMissingReports,
+                `Нет отчёта о вызовах${suffix}`,
+                description
+              );
+              if (warning) {
+                warnings.push(warning);
+                break;
+              }
+            }
+          }
           return sendJson(res, 201, { run, discordWarnings: warnings });
         }
         const weeklyResetRestore = pathname.match(/^\/api\/weekly-reset\/(\d+)\/restore$/);
@@ -8067,6 +9533,9 @@ ${examples}
           if (user.role === citizenRole) throw new HttpError(403, "Сдавать отчёты могут только сотрудники Коллегии.");
           if (user.role === "Юрист") {
             throw new HttpError(403, "Отчёты по вызовам и залогам откроются после одобрения заявки на адвоката.");
+          }
+          if (!isRequiredMemberProfileComplete(user)) {
+            throw new HttpError(409, "Сначала заполните и сохраните обязательные данные в разделе «Награды и профиль».");
           }
           const body = await readJson(req, 22 * 1024 * 1024);
           const reportType = String(body.reportType || "");
@@ -8393,8 +9862,8 @@ ${examples}
           const key = decodeURIComponent(lawRoute[1]);
           const lawAliases = {
             ak: "Административный Кодекс (Редакция от 14.11.2026).txt",
-            uk: "Уголовный Кодекс (Редакция от 23.11.2026).txt",
-            pk: "Процессуальный Кодекс (Редакция от 23.11.2026).txt",
+            uk: "Уголовный Кодекс (Редакция от 27.11.2026).txt",
+            pk: "Процессуальный Кодекс (Редакция от 27.11.2026).txt",
             road: "Дорожный Кодекс (Редакция от 14.11.2026).txt",
             labor: "Трудовой Кодекс (Редакция от 23.11.2026).txt",
             ethics: "Этический Кодекс (Редакция от 01.10.2026).txt",
@@ -8582,6 +10051,8 @@ ${examples}
   server.syncDiscordMember = syncDiscordMember;
   server.portalDb = db;
   server.webhookDispatcher = webhookDispatcher;
+  const stopPersonnelVacationExpiry = schedulePersonnelVacationExpiry(db);
+  server.once("close", stopPersonnelVacationExpiry);
   return server;
 }
 
@@ -8724,7 +10195,9 @@ const chunkableFrontendAssets = new Set([
   "js/app.js",
   "css/base.css",
   "css/theme.css",
-  "css/awards.css"
+  "css/awards.css",
+  "css/audit.css",
+  "css/path.css"
 ]);
 const frontendAssetCache = new Map();
 
@@ -9133,8 +10606,6 @@ export async function startPortal(options = {}) {
       }),
     onRpCaseReview: (discordUserId, memberRoleIds, caseId, status) =>
       reviewRpCustomCaseFromDiscord(db, discordUserId, memberRoleIds, roleIds, caseId, status),
-    onGiveawayCommand: (action, discordUserId, prizeAmount) =>
-      applyGiveawayCommand(db, action, discordUserId, prizeAmount),
     onPointCommand: (userId, points, discordUserId) =>
       awardGiveawayPoints(db, userId, points, discordUserId),
     onServiceCommand: (action) => {

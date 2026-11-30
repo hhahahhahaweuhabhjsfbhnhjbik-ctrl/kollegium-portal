@@ -11,13 +11,170 @@ import {
   isAssistantRequestAllowed, isAssistantRefusal, isCourtJurisdictionQuestion, isExplicitLawsuitRequest, isLikelyLegalQuestion, getCourtJurisdictionAnswer, parseGeneratedLawsuitDocument, runDiscordPortalAction, runDiscordPortalCommand, startPortal
 } from "./server.mjs";
 import {
-  canControlService, parseGiveawayCommand, parseIskCommand, parsePointCommand, parseTechCommand, parseWarnCommand
+  canControlService, parseIskCommand, parsePointCommand, parseTechCommand, parseWarnCommand
 } from "./discord-bot.mjs";
 import { rpInterviewCases } from "./web/js/data/rp-interviews.js";
 import { rpInterviewExtraCases } from "./web/js/data/rp-interviews-extra.js";
 import { rpPracticeCases } from "./web/js/data/rp-practice.js";
 
 const createPortalServer = (options = {}) => createPortalServerInstance(options);
+
+async function completeTraineeLearningStages(client) {
+  const correctAnswers = new Map([
+    ["В чём главное отличие состава преступления от самого преступления как реального события?",
+      "Состав преступления — это юридическая модель признаков, а преступление — реальный факт"],
+    ["Какие четыре базовых элемента формируют состав преступления?",
+      "Объект, объективная сторона, субъект и субъективная сторона"],
+    ["Какую роль играет причинная связь в рамках объективной стороны преступления?",
+      "Показывает, что деяние объективно породило наступившие последствия"],
+    ["В чём разница между виной, мотивом и целью в субъективной стороне преступления?",
+      "Вина — отношение к деянию и последствиям, мотив — побуждение, цель — желаемый результат"],
+    ["Что происходит, если в деянии отсутствует хотя бы один обязательный элемент состава преступления?",
+      "Состав преступления отсутствует и ответственность по этой норме исключается"]
+  ]);
+  const initial = await client("/api/trainee-path");
+  assert.equal(initial.status, 200);
+  assert.equal(initial.data.currentStage, 1);
+  assert.equal((await client("/api/trainee-path/quiz/start", "POST", {})).status, 409);
+
+  assert.equal((await client("/api/trainee-path/video/start", "POST", {})).status, 200);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const watched = await client("/api/trainee-path/video/heartbeat", "POST", {
+    currentTime: 1, playing: true
+  });
+  assert.equal(watched.data.eligibleToComplete, true);
+  assert.equal((await client("/api/trainee-path")).data.videoCompleted, false);
+  assert.equal((await client("/api/trainee-path/video/complete", "POST", {})).data.completed, true);
+
+  const quiz = await client("/api/trainee-path/quiz/start", "POST", {});
+  assert.equal(quiz.status, 201);
+  assert.ok(quiz.data.questions.every((question) => !Object.hasOwn(question, "correct")));
+  const answers = quiz.data.questions.map((question) =>
+    question.answers.indexOf(correctAnswers.get(question.question)));
+  assert.ok(answers.every((answer) => answer >= 0));
+  const result = await client("/api/trainee-path/quiz/submit", "POST", {
+    attemptId: quiz.data.attemptId, answers
+  });
+  assert.equal(result.data.passed, true);
+
+  for (const [subject, examAnswers] of [
+    ["ak", [1, 0, 1, 0, 1]],
+    ["uk", [1, 2, 0, 0, 1]],
+    ["pk", [1, 0, 0, 1, 0]]
+  ]) {
+    const exam = await client(`/api/exams/current?subject=${subject}`);
+    assert.equal(exam.status, 200);
+    const submitted = await client("/api/exams", "POST", { subject, answers: examAnswers });
+    assert.equal(submitted.data.passed, true);
+  }
+}
+
+test("trainee learning API gates every stage and rejects video skipping", async () => {
+  const server = createPortalServer({
+    dbPath: ":memory:",
+    cookieSecure: false,
+    traineeVideoPath: path.resolve("server.mjs"),
+    traineeVideoDurationSeconds: 30
+  });
+  const db = server.portalDb;
+  const salt = randomBytes(16);
+  const hash = scryptSync("TraineePathPassword!23", salt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+  });
+  const passwordHash = `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`;
+  const traineeUserId = Number(db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+    .run("path-trainee", passwordHash, "Стажёр", "Стажер КА", "active").lastInsertRowid);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const trainee = await createClient(`http://127.0.0.1:${server.address().port}`);
+
+  try {
+    assert.equal((await trainee("/api/auth/login", "POST", {
+      username: "path-trainee", password: "TraineePathPassword!23"
+    })).status, 200);
+    assert.equal((await trainee("/api/trainee-path")).data.currentStage, 1);
+    assert.equal((await trainee("/api/trainee-path/quiz/start", "POST", {})).status, 409);
+    assert.equal((await trainee("/api/exams/law-progress")).status, 409);
+    assert.equal((await trainee("/api/exams/current?subject=ak")).status, 409);
+    assert.equal((await trainee("/api/trainee-path/case")).status, 409);
+    assert.equal((await trainee("/api/trainee-path/promotion", "POST", {})).status, 409);
+    assert.equal((await trainee("/api/applications")).status, 403);
+
+    assert.equal((await trainee("/api/trainee-path/video/start", "POST", {})).status, 200);
+    const skipped = await trainee("/api/trainee-path/video/heartbeat", "POST", {
+      currentTime: 20, playing: true
+    });
+    assert.equal(skipped.status, 200);
+    assert.equal(skipped.data.blockedSeek, true);
+    assert.ok(skipped.data.watchedSeconds < 1);
+    assert.equal(skipped.data.eligibleToComplete, false);
+    assert.equal((await trainee("/api/trainee-path/video/complete", "POST", {})).status, 409);
+
+    db.prepare(`UPDATE trainee_learning_progress SET video_position_seconds = 20,
+      video_last_position_seconds = 20, video_heartbeat_at = ? WHERE user_id = ?`)
+      .run(Date.now(), traineeUserId);
+    const allowedRewind = await trainee("/api/trainee-path/video/heartbeat", "POST", {
+      currentTime: 5, playing: true
+    });
+    assert.equal(allowedRewind.data.blockedSeek, false);
+    assert.equal(allowedRewind.data.watchedSeconds, 20);
+    db.prepare(`UPDATE trainee_learning_progress SET video_position_seconds = 20,
+      video_last_position_seconds = 20, video_heartbeat_at = ? WHERE user_id = ?`)
+      .run(Date.now(), traineeUserId);
+    const excessiveRewind = await trainee("/api/trainee-path/video/heartbeat", "POST", {
+      currentTime: 4, playing: true
+    });
+    assert.equal(excessiveRewind.data.blockedSeek, true);
+    assert.equal(excessiveRewind.data.positionSeconds, 5);
+    db.prepare(`UPDATE trainee_learning_progress SET video_position_seconds = 27,
+      video_last_position_seconds = 27, video_heartbeat_at = ? WHERE user_id = ?`)
+      .run(Date.now(), traineeUserId);
+    assert.equal((await trainee("/api/trainee-path/video/complete", "POST", {})).data.completed, true);
+    assert.equal((await trainee("/api/trainee-path")).data.currentStage, 2);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});
+
+test("bundled trainee lecture streams authenticated byte ranges", async () => {
+  const server = createPortalServer({
+    dbPath: ":memory:",
+    cookieSecure: false,
+    traineeVideoPath: path.resolve("web", "videos", "trainee-lecture.mp4"),
+    traineeVideoDurationSeconds: 181.5
+  });
+  const db = server.portalDb;
+  const salt = randomBytes(16);
+  const hash = scryptSync("TraineeVideoPassword!23", salt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+  });
+  db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+    .run("video-trainee", `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`,
+      "Видео-стажёр", "Стажер КА", "active");
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const trainee = await createClient(`http://127.0.0.1:${server.address().port}`);
+
+  try {
+    assert.equal((await trainee("/api/auth/login", "POST", {
+      username: "video-trainee", password: "TraineeVideoPassword!23"
+    })).status, 200);
+    const progress = await trainee("/api/trainee-path");
+    assert.equal(progress.data.videoConfigured, true);
+    assert.equal(progress.data.videoDurationSeconds, 181.5);
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/trainee-path/video`, {
+      headers: { cookie: trainee.cookie(), range: "bytes=0-63" }
+    });
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get("content-type"), "video/mp4");
+    assert.equal(response.headers.get("content-range"), "bytes 0-63/17897000");
+    assert.equal((await response.arrayBuffer()).byteLength, 64);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});
 
 test("AI assistant rejects off-topic, jailbreak and gibberish requests locally", () => {
   assert.equal(isAssistantRequestAllowed(""), false);
@@ -295,7 +452,7 @@ test("the portal stylesheets can be downloaded in small, reassemblable parts", a
       startBot: false
     });
     const baseUrl = `http://127.0.0.1:${portal.port}`;
-    for (const fileName of ["base.css", "theme.css", "awards.css"]) {
+    for (const fileName of ["base.css", "theme.css", "awards.css", "audit.css", "path.css"]) {
       const firstResponse = await fetch(new URL(`/web/css/${fileName}?part=0`, baseUrl));
       assert.equal(firstResponse.status, 200);
       const partCount = Number(firstResponse.headers.get("x-asset-part-count"));
@@ -357,6 +514,187 @@ async function createClient(baseUrl) {
   return request;
 }
 
+async function saveTestMemberProfile(client) {
+  const saved = await client("/api/profile", "PATCH", {
+    memberProfile: {
+      characterFullName: "Тестовый сотрудник",
+      passportNumber: "TEST-12345",
+      position: "Адвокат",
+      phone: "+1 (555) 123-4567",
+      discordEmail: "tester@sa.com",
+      forumProfileUrl: "https://forum.gta5rp.com/members/tester.1/"
+    }
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.equal(saved.data.memberProfileComplete, true);
+  const session = await client("/api/auth/me");
+  assert.equal(saved.data.memberProfile.position, session.data.user.role);
+}
+
+test("personnel audit calculates scores, enforces reviewer permissions and keeps an optimistic audit log", async () => {
+  const server = createPortalServer({ dbPath: ":memory:", cookieSecure: false });
+  const db = server.portalDb;
+  const password = "PersonnelAuditTest!23";
+  const createHash = () => {
+    const salt = randomBytes(16);
+    const hash = scryptSync(password, salt, 64, {
+      N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+    });
+    return `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`;
+  };
+  db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+    .run("audit-manager-test", createHash(), "Руководитель аудита", "ГКА", "active");
+  db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+    .run("audit-trainee-test", createHash(), "Стажёр аудита", "Стажер КА", "active");
+  db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+    .run("audit-deputy-test", createHash(), "Заместитель аудита", "ЗГКА", "active");
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const manager = await createClient(baseUrl);
+  const trainee = await createClient(baseUrl);
+
+  try {
+    assert.equal((await manager("/api/auth/login", "POST", {
+      username: "audit-manager-test", password
+    })).status, 200);
+    assert.equal((await trainee("/api/auth/login", "POST", {
+      username: "audit-trainee-test", password
+    })).status, 200);
+    assert.equal((await trainee("/api/personnel-audits")).status, 403);
+
+    const started = await manager("/api/personnel-audits/auto", "POST", {});
+    assert.equal(started.status, 200);
+    assert.equal(started.data.processed, 3);
+    const audits = (await manager("/api/personnel-audits")).data.members;
+    const targetAudit = audits.find((item) => item.username === "audit-trainee-test");
+    const ownAudit = audits.find((item) => item.username === "audit-manager-test");
+    const leadershipAudit = audits.find((item) => item.username === "audit-deputy-test");
+    assert.equal(targetAudit.score, 30);
+    assert.equal(targetAudit.recommendation, "Выговор");
+    assert.equal(targetAudit.audit_status, "pending");
+    assert.equal(leadershipAudit.recommendation, "Оставить");
+    assert.equal((await manager(`/api/personnel-audits/${leadershipAudit.audit_id}`, "PATCH", {
+      version: leadershipAudit.audit_version,
+      decision: "Предупреждение",
+      comment: "Недопустимое решение",
+      criteria: { discipline: 3, activity: 3, documents: 3, rpQuality: 3 }
+    })).status, 403);
+
+    const vacation = await manager(`/api/members/${targetAudit.id}/vacation`, "PATCH", {
+      until: "2099-01-02",
+      expectedVersion: targetAudit.member_version
+    });
+    assert.equal(vacation.status, 200, JSON.stringify(vacation.data));
+    assert.equal((await manager("/api/personnel-audits")).data.members
+      .find((item) => item.username === "audit-trainee-test").vacation_until, "2099-01-02");
+    db.prepare("UPDATE users SET vacation_until = '2000-01-01' WHERE username = ?")
+      .run("audit-trainee-test");
+    const expiredVacationAudit = await manager("/api/personnel-audits");
+    assert.equal(expiredVacationAudit.data.members
+      .find((item) => item.username === "audit-trainee-test").vacation_until, null);
+    assert.ok(expiredVacationAudit.data.events.some((event) => event.event_type === "vacation_ended"));
+    assert.equal((await trainee(`/api/members/${targetAudit.id}/vacation`, "PATCH", {
+      until: "2099-01-02",
+      expectedVersion: vacation.data.version
+    })).status, 403);
+
+    const batch = await manager("/api/personnel-audits/approve", "POST", {
+      audits: [{ id: targetAudit.audit_id, version: targetAudit.audit_version }]
+    });
+    assert.equal(batch.status, 200);
+    assert.equal(batch.data.approved.length, 0);
+    assert.match(batch.data.skipped[0].reason, /индивидуальное утверждение/);
+
+    const criteria = { discipline: 4, activity: 3, documents: 5, rpQuality: 4 };
+    const edited = await manager(`/api/personnel-audits/${targetAudit.audit_id}`, "PATCH", {
+      version: targetAudit.audit_version,
+      decision: "Оставить",
+      comment: "Проверка журнала",
+      criteria
+    });
+    assert.equal(edited.status, 200);
+    assert.equal((await manager(`/api/personnel-audits/${targetAudit.audit_id}`, "PATCH", {
+      version: targetAudit.audit_version,
+      decision: "Оставить",
+      comment: "Устаревшая правка",
+      criteria
+    })).status, 409);
+
+    assert.equal((await manager(`/api/personnel-audits/${targetAudit.audit_id}/approve`, "POST", {
+      version: edited.data.version
+    })).status, 200);
+    assert.equal((await manager(`/api/personnel-audits/${ownAudit.audit_id}/approve`, "POST", {
+      version: ownAudit.audit_version
+    })).status, 409);
+    const history = (await manager("/api/personnel-audits")).data.events;
+    assert.ok(history.some((event) => event.event_type === "decision_edited"));
+    assert.ok(history.some((event) => event.event_type === "decision_approved"));
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});
+
+test("law exam grading returns before Discord webhook delivery completes", async () => {
+  let releaseWebhook;
+  const webhookGate = new Promise((resolve) => { releaseWebhook = resolve; });
+  let webhookStarted = 0;
+  const server = createPortalServer({
+    dbPath: ":memory:",
+    cookieSecure: false,
+    discordWebhooks: {
+      exams: "https://discord.com/api/webhooks/123456789012345678/exam-test-token",
+      lawyerTest: "https://discord.com/api/webhooks/123456789012345678/lawyer-test-token"
+    },
+    webhookFetch: async () => {
+      webhookStarted += 1;
+      await webhookGate;
+      return new Response(null, { status: 204 });
+    }
+  });
+  const db = server.portalDb;
+  const password = "FastExamTest!23";
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+  });
+  const passwordHash = `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`;
+  const userId = Number(db.prepare(`INSERT INTO users
+    (username,password_hash,display_name,role,status)
+    VALUES (? , ?, ?, 'Адвокат', 'active')`)
+    .run("fast-exam-user", passwordHash, "Сотрудник теста").lastInsertRowid);
+  db.prepare(`INSERT INTO applications (user_id,type,stage_role,study_read_at,details)
+    VALUES (?,'exam','Адвокат',CURRENT_TIMESTAMP,'Проверка скорости экзамена')`).run(userId);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const client = await createClient(`http://127.0.0.1:${server.address().port}`);
+
+  try {
+    assert.equal((await client("/api/auth/login", "POST", {
+      username: "fast-exam-user", password
+    })).status, 200);
+    const exam = await client("/api/exams/current");
+    assert.equal(exam.status, 200);
+    const submission = client("/api/exams", "POST", {
+      answers: exam.data.questions.map(() => 0)
+    });
+    const response = await Promise.race([
+      submission,
+      new Promise((resolve) => setTimeout(() => resolve(null), 500))
+    ]);
+    releaseWebhook();
+    assert.ok(response, "Exam grading waited for the external webhook timeout.");
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(webhookStarted > 0, "Exam result notifications were not queued.");
+  } finally {
+    releaseWebhook();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});
+
 async function completePromotionPractice(client) {
   for (let slotNo = 1; slotNo <= 3; slotNo += 1) {
     const body = {
@@ -378,6 +716,7 @@ async function completePromotionPractice(client) {
 }
 
 async function approveJointCallReports(reporter, reviewer, participantsByReport) {
+  await saveTestMemberProfile(reporter);
   const reportIds = [];
   for (const [index, lawyerTripUserIds] of participantsByReport.entries()) {
     const submission = await reporter("/api/activity-reports", "POST", {
@@ -450,25 +789,72 @@ test("Discord tech commands accept only explicit actions and are admin-only", ()
   assert.equal(canControlService({ authorId: "member", ownerId: "owner", isAdministrator: false }), false);
 });
 
-test("Discord giveaway commands parse only supported actions", () => {
-  assert.equal(parseGiveawayCommand("!giveway on"), "on");
-  assert.deepEqual(parseGiveawayCommand("!giveway on 300.000"), { action: "on", prize: 300000 });
-  assert.deepEqual(parseGiveawayCommand("!giveway on 1.250.000"), { action: "on", prize: 1250000 });
-  assert.equal(parseGiveawayCommand("!GIVEWAY STOP"), "stop");
-  assert.equal(parseGiveawayCommand("!giveway off"), "stop");
-  assert.equal(parseGiveawayCommand("!giveway reset"), "reset");
-  assert.equal(parseGiveawayCommand("!giveway done"), "done");
-  assert.equal(parseGiveawayCommand("!giveway"), "help");
-  assert.equal(parseGiveawayCommand("!giveway wipe"), null);
-  assert.equal(parseGiveawayCommand("!giveway on now"), null);
-});
-
 test("Discord point command parses a personnel audit ID and positive point amount", () => {
   assert.deepEqual(parsePointCommand("!point #31 3"), { userId: 31, points: 3 });
   assert.deepEqual(parsePointCommand("!POINT #1 1"), { userId: 1, points: 1 });
   assert.equal(parsePointCommand("!point 31 3"), null);
   assert.equal(parsePointCommand("!point #31 -3"), null);
   assert.equal(parsePointCommand("!point #31 3 extra"), null);
+});
+
+test("giveaway management is website-only, role-protected, and preserves configured prizes", async () => {
+  const server = createPortalServer({ dbPath: ":memory:", cookieSecure: false });
+  const db = server.portalDb;
+  const password = "GiveawayWebPassword!23";
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+  });
+  const passwordHash = `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`;
+  for (const [username, role] of [
+    ["giveaway-web-gka", "ГКА"],
+    ["giveaway-web-deputy", "ЗГКА"],
+    ["giveaway-web-lawyer", "Адвокат"]
+  ]) {
+    db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+      .run(username, passwordHash, username, role, "active");
+  }
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const head = await createClient(baseUrl);
+  const deputy = await createClient(baseUrl);
+  const lawyer = await createClient(baseUrl);
+
+  try {
+    for (const [client, username] of [
+      [head, "giveaway-web-gka"], [deputy, "giveaway-web-deputy"], [lawyer, "giveaway-web-lawyer"]
+    ]) {
+      assert.equal((await client("/api/auth/login", "POST", { username, password })).status, 200);
+    }
+    assert.equal((await head("/api/giveaway")).data.canManage, true);
+    assert.equal((await deputy("/api/giveaway")).data.canManage, true);
+    assert.equal((await lawyer("/api/giveaway")).data.canManage, false);
+    assert.equal((await lawyer("/api/giveaway", "POST", {
+      action: "start", prizeAmount: 123456
+    })).status, 403);
+    assert.equal((await deputy("/api/giveaway", "POST", {
+      action: "start", prizeAmount: 0
+    })).status, 400);
+
+    const started = await deputy("/api/giveaway", "POST", {
+      action: "start", prizeAmount: 475000
+    });
+    assert.equal(started.status, 200);
+    assert.equal(started.data.enabled, true);
+    assert.equal(started.data.prize, 475000);
+    const initialEpoch = db.prepare("SELECT campaign_epoch FROM giveaway_state WHERE id = 1").get().campaign_epoch;
+    assert.equal((await deputy("/api/giveaway", "POST", { action: "pause" })).data.enabled, false);
+    assert.equal((await deputy("/api/giveaway", "POST", { action: "resume" })).data.enabled, true);
+    assert.equal(db.prepare("SELECT campaign_epoch FROM giveaway_state WHERE id = 1").get().campaign_epoch, initialEpoch);
+    assert.equal((await head("/api/giveaway", "POST", { action: "reset" })).data.totalPoints, 0);
+    assert.ok(db.prepare("SELECT campaign_epoch FROM giveaway_state WHERE id = 1").get().campaign_epoch > initialEpoch);
+    assert.equal((await head("/api/giveaway", "POST", { action: "finish" })).data.finished, true);
+    assert.equal((await deputy("/api/giveaway", "POST", { action: "resume" })).status, 409);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
 });
 
 test("Discord warn command accepts only a positive safe personnel audit number", () => {
@@ -521,6 +907,14 @@ test("reprimand webhook pings linked users and never sends Governor DM attachmen
     (username,password_hash,display_name,role,status)
     VALUES (?,?,?,'Адвокат','active')`)
     .run("unlinked-target", passwordHash, "Unlinked Target").lastInsertRowid);
+  const deputyId = Number(db.prepare(`INSERT INTO users
+    (username,password_hash,display_name,role,status)
+    VALUES (?,?,?,'ЗГКА','active')`)
+    .run("deputy-target", passwordHash, "Deputy Target").lastInsertRowid);
+  const headId = Number(db.prepare(`INSERT INTO users
+    (username,password_hash,display_name,role,status)
+    VALUES (?,?,?,'ГКА','active')`)
+    .run("head-target", passwordHash, "Head Target").lastInsertRowid);
   db.prepare(`INSERT INTO users
     (id,username,password_hash,display_name,role,status,discord_id)
     VALUES (43,'governor-target',?,'Haru Ness','Губернатор','active','33456789012345678')`)
@@ -549,6 +943,16 @@ test("reprimand webhook pings linked users and never sends Governor DM attachmen
         assert.match(response.data.dmWarning, /без файла/);
       }
     }
+    assert.equal((await client("/api/reprimands", "POST", {
+      userId: deputyId,
+      reason: "Выговор для ЗГКА запрещён",
+      photo: { name: "evidence.png", type: "image/png", data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }
+    })).status, 403);
+    assert.equal((await client("/api/reprimands", "POST", {
+      userId: headId,
+      reason: "Выговор для ГКА запрещён",
+      photo: { name: "evidence.png", type: "image/png", data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }
+    })).status, 403);
     assert.equal(webhookCalls.length, 3);
     const payloads = webhookCalls.map(({ url, options }) => {
       assert.equal(url, warningUrl);
@@ -842,7 +1246,7 @@ test("Discord portal commands require a linked active account and matching serve
   }
 });
 
-test("staff accounts require website approval, server-approved exams, attestations and law access", async () => {
+test("staff accounts require approval and trainees stay gated until promotion", async () => {
   const webhookRequests = [];
   const discordRequests = [];
   const server = createPortalServer({
@@ -933,22 +1337,16 @@ test("staff accounts require website approval, server-approved exams, attestatio
 
     const memberId = registration.data.user.id;
     assert.equal((await admin(`/api/members/${memberId}`, "PATCH", { status: "active" })).status, 200);
-    const application = await trainee("/api/applications", "POST", {
-      type: "exam", details: "Прошу допустить к проверке знаний.",
-      promotionData: { lectureAttended: true }
-    });
-    assert.equal(application.status, 201);
-    const questions = await trainee("/api/exams/current");
-    assert.equal(questions.status, 200);
-    assert.equal(questions.data.questions.length, 5);
-    assert.equal((await admin(`/api/applications/${application.data.id}/review`, "PATCH", { status: "approved" })).status, 409);
-
-    const result = await trainee("/api/exams", "POST", { answers: [1, 1, 1, 2, 1] });
-    assert.deepEqual({ score: result.data.score, passed: result.data.passed }, { score: 5, passed: true });
-    assert.equal((await trainee(`/api/applications/${application.data.id}/promotion-practice/submit`, "POST", {})).status, 200);
-    assert.equal((await admin(`/api/applications/${application.data.id}/review`, "PATCH", {
-      status: "approved", criteria: { lectureVerified: true }
-    })).status, 200);
+    const traineePath = await trainee("/api/trainee-path");
+    assert.equal(traineePath.status, 200);
+    assert.equal(traineePath.data.currentStage, 1);
+    assert.equal((await trainee("/api/applications")).status, 403);
+    assert.equal((await trainee("/api/applications", "POST", {
+      type: "exam", details: "Попытка обойти маршрут обучения."
+    })).status, 403);
+    assert.equal((await trainee("/api/exams/current")).status, 403);
+    assert.equal((await trainee("/api/laws/pk")).status, 403);
+    assert.equal((await admin(`/api/members/${memberId}`, "PATCH", { role: "Юрист" })).status, 200);
     assert.equal((await trainee("/api/auth/me")).data.user.role, "Юрист");
 
     const assignment = await admin("/api/attestations", "POST", {
@@ -1042,9 +1440,9 @@ test("staff accounts require website approval, server-approved exams, attestatio
     assert.equal(reprimand.status, 201);
     assert.equal((await trainee("/api/reprimands")).data.reprimands[0].reason,
       "Неявка на назначенный вызов без предупреждения.");
-    assert.equal((await citizen("/api/reprimands")).data.reprimands.length, 0);
+    assert.equal((await citizen("/api/reprimands")).status, 403);
     assert.equal((await trainee.raw(`/api/reprimands/${reprimand.data.id}/photo`)).status, 200);
-    assert.equal((await citizen(`/api/reprimands/${reprimand.data.id}/photo`)).status, 404);
+    assert.equal((await citizen(`/api/reprimands/${reprimand.data.id}/photo`)).status, 403);
     db.prepare("UPDATE users SET discord_id = ?, discord_username = ? WHERE id = ?")
       .run("45678901234567890", "lawyer", memberId);
     db.prepare("INSERT INTO notification_preferences (user_id,discord_dm_enabled) VALUES (?,1)")
@@ -1120,6 +1518,8 @@ test("lawyers need situations, joint calls and interview readiness instead of pr
   const server = createPortalServer({
     dbPath: ":memory:",
     cookieSecure: false,
+    traineeVideoPath: path.resolve("server.mjs"),
+    traineeVideoDurationSeconds: 1,
     webhookCareerInterviewReady: careerWebhookUrl,
     webhookFetch: async (_url, options) => {
       const body = options.body;
@@ -1165,31 +1565,35 @@ test("lawyers need situations, joint calls and interview readiness instead of pr
       })).status, 200);
     }
 
-    const traineeStart = await trainee("/api/exams/start", "POST", { studyConfirmed: true });
-    assert.equal(traineeStart.status, 201);
-    assert.equal((await trainee("/api/exams/current")).data.questions.length, 5);
-    const traineeResult = await trainee("/api/exams", "POST", { answers: [1, 1, 1, 1, 1] });
-    assert.equal(traineeResult.data.passed, true);
-    assert.equal(traineeResult.data.interviewRequired, true);
-    assert.equal((await trainee("/api/auth/me")).data.user.role, "Стажер КА");
-    const traineeApplicationId = traineeStart.data.applicationId;
-    assert.equal((await trainee("/api/promotion-practice/slots", "POST", {
-      slotNo: 1, skip: true
+    const reviewerPage = await senior.raw("/page/trainee-cases");
+    assert.equal(reviewerPage.status, 200);
+    assert.match(reviewerPage.contentType, /text\/html/);
+    assert.equal((await trainee("/api/trainee-path/quiz/start", "POST", {})).status, 409);
+    await completeTraineeLearningStages(trainee);
+    const traineeCase = await trainee("/api/trainee-path/case", "POST", {
+      decisionIndex: 0
+    });
+    assert.equal(traineeCase.status, 201);
+    assert.equal(db.prepare("SELECT case_conclusion FROM trainee_learning_progress WHERE user_id = ?")
+      .get(traineeUserId).case_conclusion, "");
+    const queuedCases = await senior("/api/trainee-path/cases/queue");
+    assert.ok(queuedCases.data.cases.some((item) => Number(item.user_id) === traineeUserId));
+    assert.equal("case_conclusion" in queuedCases.data.cases[0], false);
+    const deputyQueuedCases = await deputy("/api/trainee-path/cases/queue");
+    assert.ok(deputyQueuedCases.data.cases.some((item) => Number(item.user_id) === traineeUserId));
+    assert.equal((await lawyer("/api/trainee-path/cases/queue")).status, 403);
+    assert.equal((await lawyer(`/api/trainee-path/cases/${traineeUserId}/review`, "PATCH", {
+      decision: "accepted", comment: "Недостаточно прав."
     })).status, 403);
-    assert.equal((await trainee("/api/promotion-practice/slots", "POST", {
-      slotNo: 1, partnerName: "Адвокат"
-    })).status, 403);
-    assert.equal((await head(`/api/applications/${traineeApplicationId}/review`, "PATCH", {
-      status: "approved", criteria: { headApproved: true }
-    })).status, 409);
-    assert.equal((await trainee("/api/promotion-practice")).data.canSubmit, true);
-    assert.equal((await trainee(`/api/applications/${traineeApplicationId}/promotion-practice/submit`, "POST", {})).status, 200);
+    assert.equal((await senior(`/api/trainee-path/cases/${traineeUserId}/review`, "PATCH", {
+      decision: "accepted", comment: "Обоснование принято."
+    })).status, 200);
+    const traineeApplication = await trainee("/api/trainee-path/promotion", "POST", {});
+    assert.equal(traineeApplication.status, 201);
+    const traineeApplicationId = traineeApplication.data.applicationId;
     assert.ok((await senior("/api/applications")).data.applications.some((item) =>
       Number(item.id) === Number(traineeApplicationId)));
-    const traineeApplication = (await senior("/api/applications")).data.applications
-      .find((item) => Number(item.id) === Number(traineeApplicationId));
-    assert.equal(traineeApplication.promotion_practice.length, 0);
-    const traineePromotionReview = await senior(`/api/applications/${traineeApplicationId}/review`, "PATCH", {
+    const traineePromotionReview = await head(`/api/applications/${traineeApplicationId}/review`, "PATCH", {
       status: "approved", criteria: { headApproved: true }
     });
     assert.equal(traineePromotionReview.status, 200, JSON.stringify(traineePromotionReview.data));
@@ -1236,6 +1640,8 @@ test("lawyers need situations, joint calls and interview readiness instead of pr
     assert.equal(lawyerInterviewRequest.components[0].components[0].url,
       "https://discord.com/channels/1554369418186858586/1556226686201106432");
     const lawyerApplicationId = interviewReady.data.applicationId;
+    assert.ok((await deputy("/api/applications?career=1")).data.applications.some((item) =>
+      Number(item.id) === Number(lawyerApplicationId)));
     assert.ok((await lawyer("/api/auth/me")).data.interviewLock);
     assert.equal((await lawyer("/api/career-path")).status, 423);
     assert.equal((await senior(`/api/applications/${lawyerApplicationId}/review`, "PATCH", {
@@ -1330,38 +1736,16 @@ test("career AI practice gates lawyer reports and unlocks them only after manage
     ]) {
       assert.equal((await client("/api/auth/login", "POST", { username, password })).status, 200);
     }
+    await saveTestMemberProfile(lawyer);
 
-    const traineePath = await trainee("/api/career-path");
+    const traineePath = await trainee("/api/trainee-path");
     assert.equal(traineePath.status, 200);
-    assert.equal(traineePath.data.started, false);
-    assert.equal((await trainee("/api/career-path/start", "POST", {})).status, 200);
-    assert.equal((await trainee("/api/career-path/tutorial-seen", "POST", {})).status, 200);
-    const startedTraineePath = await trainee("/api/career-path");
-    assert.equal(startedTraineePath.data.started, true);
-    assert.equal(startedTraineePath.data.tutorialSeen, true);
-    assert.equal((await trainee("/api/exams/current?subject=uk")).status, 409);
-    assert.equal((await trainee("/api/rp-career-practice")).status, 409);
-    assert.equal((await trainee("/api/rp-practice/completions")).status, 403);
-    for (const [subject, answers] of [
-      ["ak", [1, 0, 1, 0, 1]],
-      ["uk", [1, 2, 0, 0, 1]],
-      ["pk", [1, 0, 0, 1, 0]]
-    ]) {
-      const current = await trainee(`/api/exams/current?subject=${subject}`);
-      assert.equal(current.status, 200);
-      assert.equal((await trainee("/api/exams", "POST", { subject, answers })).data.passed, true);
-    }
-    const traineePractice = await trainee("/api/rp-career-practice");
-    assert.equal(traineePractice.status, 200);
-    assert.equal(traineePractice.data.requiredCount, 3);
-    assert.equal(traineePractice.data.cases.length, 3);
-    assert.equal((await trainee("/api/promotion-practice")).data.evidenceRequiredCount, 0);
-    assert.equal((await trainee("/api/rp-practice/completions")).status, 403);
-    assert.equal((await trainee("/api/promotion-practice/slots", "POST", {
-      slotNo: 1, partnerName: "Другой адвокат", evidenceUrl: "https://example.test/proof"
-    })).status, 403);
-    await completeCareerRpPractice(trainee, careerRpPracticeCases[0]);
-    assert.equal((await trainee("/api/rp-career-practice")).data.completedCaseIds.length, 1);
+    assert.equal(traineePath.data.currentStage, 1);
+    assert.equal((await trainee("/api/career-path")).status, 403);
+    assert.equal((await trainee("/api/trainee-path/quiz/start", "POST", {})).status, 409);
+    assert.equal((await trainee("/api/exams/current?subject=ak")).status, 409);
+    assert.equal((await trainee("/api/rp-career-practice")).status, 403);
+    assert.equal((await trainee("/api/promotion-practice")).status, 403);
 
     assert.equal((await lawyer("/api/rp-career-practice")).status, 200);
     assert.equal((await lawyer("/api/career-path/study", "POST", {})).status, 200);
@@ -1484,6 +1868,8 @@ test("AK UK PK seals create staged promotion requests and reset after decisions"
   const server = createPortalServer({
     dbPath: ":memory:",
     cookieSecure: false,
+    traineeVideoPath: path.resolve("server.mjs"),
+    traineeVideoDurationSeconds: 1,
     webhookExams: "https://discord.com/api/webhooks/123456789012345678/test-token",
     webhookLawyerTest: "https://discord.com/api/webhooks/123456789012345678/test-token",
     webhookCareerInterviewReady: "https://discord.com/api/webhooks/123456789012345678/test-token",
@@ -1521,15 +1907,11 @@ test("AK UK PK seals create staged promotion requests and reset after decisions"
         username, password: "CareerLawBundlePassword!23"
       })).status, 200);
     }
-    assert.deepEqual((await candidate("/api/exams/law-progress")).data.passedSubjects, []);
-    const wrongAttempt = await candidate("/api/exams", "POST", {
+    assert.equal((await candidate("/api/exams/law-progress")).status, 409);
+    assert.equal((await candidate("/api/exams", "POST", {
       subject: "ak", answers: [0, 0, 0, 0, 0]
-    });
-    assert.equal(wrongAttempt.data.passed, false);
-    const wrongAnswersEmbed = examPayloads.find((payload) =>
-      payload.embeds[0].title === "Результат проверки знаний: 2/5").embeds[0];
-    assert.equal(wrongAnswersEmbed.fields.filter((field) => field.name.startsWith("Вопрос ")).length, 3);
-    assert.deepEqual((await candidate("/api/exams/law-progress")).data.passedSubjects, []);
+    })).status, 409);
+    await completeTraineeLearningStages(candidate);
 
     const completeTests = async () => {
       for (const [subject, answers] of [
@@ -1544,46 +1926,33 @@ test("AK UK PK seals create staged promotion requests and reset after decisions"
       }
     };
 
-    await completeTests();
     assert.equal((await candidate("/api/exams/law-progress")).data.passedSubjects.length, 3);
-    const firstRequest = (await candidate("/api/applications")).data.applications
-      .find((item) => Array.isArray(item.promotion_data?.lawTests));
-    assert.ok(firstRequest);
-    assert.equal(firstRequest.requested_role, "Юрист");
-    assert.deepEqual(firstRequest.career_law_passed_subjects.sort(), ["ak", "pk", "uk"]);
-    assert.equal(firstRequest.rp_practice_required_count, 3);
-    assert.equal(firstRequest.rp_practice_cases.filter((scenario) => scenario.completed).length, 0);
-    assert.equal(firstRequest.career_requirements_complete, false);
-    assert.equal((await candidate(`/api/applications/${firstRequest.id}/promotion-practice/submit`, "POST", {})).status, 409);
+    assert.equal((await candidate("/api/trainee-path/case", "POST", {
+      decisionIndex: 0
+    })).status, 201);
+    assert.equal((await deputy(`/api/trainee-path/cases/${bundleTraineeId}/review`, "PATCH", {
+      decision: "accepted", comment: "Обоснование принято."
+    })).status, 200);
+    const firstRequest = await candidate("/api/trainee-path/promotion", "POST", {});
+    assert.equal(firstRequest.status, 201);
+    const firstRequestId = firstRequest.data.applicationId;
+    const firstRequestRecord = (await deputy("/api/applications")).data.applications
+      .find((item) => Number(item.id) === firstRequestId);
+    assert.ok(firstRequestRecord);
+    assert.equal(firstRequestRecord.requested_role, "Юрист");
+    assert.deepEqual(firstRequestRecord.promotion_data.lawTests, ["ak", "uk", "pk"]);
+    assert.equal(firstRequestRecord.promotion_data.traineeLearningVersion, 1);
+    assert.equal((await candidate(`/api/applications/${firstRequestId}/promotion-practice/submit`, "POST", {})).status, 403);
     assert.equal((await candidate(`/api/exams/current?subject=ak`)).status, 409);
-    assert.equal((await head(`/api/applications/${firstRequest.id}/review`, "PATCH", {
-      status: "rejected", note: "Нужно исправить отчёт.", criteria: {}
-    })).status, 409);
-    await completeCareerRpPractice(candidate, careerRpPracticeCases[0]);
-    const traineeChecklist = (await candidate("/api/applications")).data.applications
-      .find((item) => Number(item.id) === Number(firstRequest.id));
-    assert.equal(traineeChecklist.rp_practice_cases.filter((scenario) => scenario.completed).length, 1);
-    assert.equal(traineeChecklist.career_requirements_complete, false);
-    assert.equal((await candidate(`/api/applications/${firstRequest.id}/promotion-practice/submit`, "POST", {})).status, 409);
-    for (const scenario of careerRpPracticeCases.slice(1)) {
-      await completeCareerRpPractice(candidate, scenario);
-    }
-    const completeTraineeChecklist = (await candidate("/api/applications")).data.applications
-      .find((item) => Number(item.id) === Number(firstRequest.id));
-    assert.equal(completeTraineeChecklist.rp_practice_cases.filter((scenario) => scenario.completed).length, 3);
-    assert.equal(completeTraineeChecklist.career_requirements_complete, true);
-    assert.equal((await candidate(`/api/applications/${firstRequest.id}/promotion-practice/submit`, "POST", {})).status, 200);
-    assert.equal((await head(`/api/applications/${firstRequest.id}/review`, "PATCH", {
+    assert.equal((await head(`/api/applications/${firstRequestId}/review`, "PATCH", {
       status: "rejected", note: "Нужно исправить отчёт.", criteria: {}
     })).status, 200);
     assert.deepEqual((await candidate("/api/exams/law-progress")).data.passedSubjects, []);
 
     await completeTests();
-    const traineeRequest = (await candidate("/api/applications")).data.applications
-      .find((item) => Array.isArray(item.promotion_data?.lawTests) && item.status === "pending");
-    assert.ok(traineeRequest);
-    assert.equal((await candidate(`/api/applications/${traineeRequest.id}/promotion-practice/submit`, "POST", {})).status, 200);
-    assert.equal((await head(`/api/applications/${traineeRequest.id}/review`, "PATCH", {
+    const traineeRequest = await candidate("/api/trainee-path/promotion", "POST", {});
+    assert.equal(traineeRequest.status, 201);
+    assert.equal((await head(`/api/applications/${traineeRequest.data.applicationId}/review`, "PATCH", {
       status: "approved", criteria: { headApproved: true }
     })).status, 200);
     assert.equal((await candidate("/api/auth/me")).data.user.role, "Юрист");
@@ -1832,8 +2201,8 @@ test("promotion stages enforce attendance, call counts, exam review and GKA appr
     .run("stage-head", passwordHash, "Глава", "ГКА", "active");
   db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
     .run("stage-deputy", passwordHash, "Заместитель", "ЗГКА", "active");
-  db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
-    .run("candidate", passwordHash, "Кандидат", "Стажер КА", "active");
+  const candidateUserId = Number(db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+    .run("candidate", passwordHash, "Кандидат", "Стажер КА", "active").lastInsertRowid);
   db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
     .run("outsider", passwordHash, "Посторонний", "Юрист", "active");
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1854,19 +2223,11 @@ test("promotion stages enforce attendance, call counts, exam review and GKA appr
     assert.equal((await candidate("/api/promotion-requirements", "PATCH", { lawyerCallsRequired: 2 })).status, 403);
     assert.equal((await deputy("/api/promotion-requirements", "PATCH", { lawyerCallsRequired: 2 })).status, 200);
 
-    const traineeRequest = await candidate("/api/applications", "POST", {
-      type: "exam", details: "Прослушал лекцию и прошу назначить проверку знаний.",
-      promotionData: { lectureAttended: true }
-    });
-    assert.equal(traineeRequest.status, 201);
-    assert.equal((await candidate("/api/exams", "POST", { answers: [1, 1, 1, 1, 1] })).data.passed, true);
-    assert.equal((await candidate(`/api/applications/${traineeRequest.data.id}/promotion-practice/submit`, "POST", {})).status, 200);
-    assert.equal((await head(`/api/applications/${traineeRequest.data.id}/review`, "PATCH", {
-      status: "approved"
-    })).status, 400);
-    assert.equal((await candidate("/api/auth/me")).data.user.role, "Стажер КА");
-    assert.equal((await head(`/api/applications/${traineeRequest.data.id}/review`, "PATCH", {
-      status: "approved", criteria: { lectureVerified: true }
+    assert.equal((await candidate("/api/trainee-path")).data.currentStage, 1);
+    assert.equal((await candidate("/api/applications")).status, 403);
+    assert.equal((await candidate("/api/exams", "POST", { answers: [1, 1, 1, 1, 1] })).status, 409);
+    assert.equal((await head(`/api/members/${candidateUserId}`, "PATCH", {
+      role: "Юрист"
     })).status, 200);
     assert.equal((await candidate("/api/auth/me")).data.user.role, "Юрист");
 
@@ -1962,7 +2323,7 @@ test("staff role capability matrix and invite permissions", async () => {
   });
   const passwordHash = `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`;
   const matrix = [
-    ["Стажер КА", "training", null, "practice"],
+    ["Стажер КА", null, "training", null],
     ["Юрист", "practice", "promotion"],
     ["Адвокат", "practice", "admin", "exam"],
     ["Ст.Адвокат", null, "promotion"],
@@ -1983,6 +2344,10 @@ test("staff role capability matrix and invite permissions", async () => {
       assert.equal((await account("/api/auth/login", "POST", {
         username: `role${index}`, password: "RoleMatrixPassword!23"
       })).status, 200);
+      if (role === "Стажер КА") {
+        assert.equal((await account("/api/trainee-path")).data.currentStage, 1);
+        assert.equal((await account("/api/applications")).status, 403);
+      }
       if (allowedType) {
         assert.equal((await account("/api/applications", "POST", {
           type: allowedType, details: "Проверка допустимого действия для роли."
@@ -2419,7 +2784,7 @@ test("staff tasks and calendar enforce roles, persist workflow, and protect atta
 test("all generated forum document templates have valid balanced BBCode", async () => {
   const source = await readFile(new URL("./web/js/app.js", import.meta.url), "utf8");
   const start = source.indexOf("function lawsuitFieldValue(key)");
-  const end = source.indexOf("function renderAppeals(applications)", start);
+  const end = source.indexOf("function renderAppeals(", start);
   assert.ok(start >= 0 && end > start, "document generator source should be present");
   const generatorSource = source.slice(start, end);
   const templates = [
@@ -3161,6 +3526,7 @@ test("monthly reports are role-protected and sync only portal aggregates to Goog
     ]) {
       assert.equal((await client("/api/auth/login", "POST", { username, password })).status, 200);
     }
+    await saveTestMemberProfile(lawyer);
     const auditMembers = await gka("/api/members");
     assert.deepEqual(auditMembers.data.members.map((member) => member.role),
       ["ГКА", "ЗГКА", "Адвокат", "Юрист", "Юрист", "Стажер КА", "Гражданин"]);
@@ -3924,8 +4290,8 @@ test("cadre deletion supports citizens and staff while bulk cleanup preserves th
     assert.equal((await gka(`/api/members/${citizenId}`, "PATCH", {
       role: "Губернатор"
     })).status, 400);
-    assert.equal((await gka("/api/members/43", "PATCH", { role: "Адвокат" })).status, 200);
-    assert.equal((await gka("/api/members/43", "PATCH", { role: "Губернатор" })).status, 200);
+    assert.equal((await gka("/api/members/43", "PATCH", { role: "Адвокат" })).status, 403);
+    assert.equal((await gka("/api/members/43", "PATCH", { role: "Губернатор" })).status, 403);
     const dismissed = await gka(`/api/members/${lawyerId}/dismiss`, "POST", {
       reason: "Прекращение полномочий по решению руководства"
     });
@@ -3949,7 +4315,7 @@ test("cadre deletion supports citizens and staff while bulk cleanup preserves th
 
     const purged = await gka("/api/members/purge-all", "POST", {
       reason: "Полная очистка состава",
-      confirmation: "УДАЛИТЬ ВСЕ"
+      confirmation: "УДАЛИТЬ"
     });
     assert.equal(purged.status, 200);
     assert.equal(purged.data.deletedCount, 1);
@@ -3966,8 +4332,8 @@ test("cadre deletion supports citizens and staff while bulk cleanup preserves th
     })).status, 200);
     assert.equal((await siteAdmin("/api/members/43/dismiss", "POST", {
       reason: "Удаление губернатора администратором сайта"
-    })).status, 200);
-    assert.equal(db.prepare("SELECT 1 FROM users WHERE id = 43").get(), undefined);
+    })).status, 403);
+    assert.ok(db.prepare("SELECT 1 FROM users WHERE id = 43").get());
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -3979,11 +4345,13 @@ test("GKA weekly reset archives only selected completed data and can restore it"
   const webhookMessages = [];
   const directMessages = [];
   const weeklyWebhookUrl = "https://discord.com/api/webhooks/323456789012345678/weekly-test-token";
+  const weeklyMissingWebhookUrl = "https://discord.com/api/webhooks/423456789012345678/missing-reports-token";
   const server = createPortalServer({
     dbPath: ":memory:",
     cookieSecure: false,
     discordBotToken: "weekly-summary-test-bot",
     webhookWeeklyReports: weeklyWebhookUrl,
+    webhookWeeklyMissingReports: weeklyMissingWebhookUrl,
     webhookFetch: async (url, options) => {
       webhookMessages.push({
         url: String(url),
@@ -4010,6 +4378,7 @@ test("GKA weekly reset archives only selected completed data and can restore it"
   ).run(username, passwordHash, username, role, "active", discordId).lastInsertRowid);
   const gkaId = addUser("weekly-gka", "ГКА", "123456789012345678");
   const deputyId = addUser("yyte", "ЗГКА", "234567890123456789");
+  db.prepare("UPDATE users SET display_name = 'Заместитель' WHERE id = ?").run(deputyId);
   const lawyerId = addUser("weekly-lawyer", "Адвокат");
   const activityTimestamp = new Date().toISOString();
   const activityDate = activityTimestamp.slice(0, 10);
@@ -4074,7 +4443,9 @@ test("GKA weekly reset archives only selected completed data and can restore it"
     assert.equal((await gka("/api/weekly-reset", "POST", {})).status, 400);
 
     const preview = await gka("/api/weekly-reset/preview");
-    assert.deepEqual(preview.data.counts, { calendar: 1, applications: 1, absences: 1, reprimands: 1 });
+    assert.deepEqual(preview.data.counts, {
+      calendar: 1, applications: 1, absences: 1, reprimands: 1, pendingAudits: 0
+    });
     const rankingBeforeReset = await gka("/api/attorneys?period=week");
     const weeklyAttorneyBeforeReset = rankingBeforeReset.data.attorneys.find((item) => item.id === lawyerId);
     assert.equal(weeklyAttorneyBeforeReset.lawsuit_count, 1);
@@ -4085,18 +4456,24 @@ test("GKA weekly reset archives only selected completed data and can restore it"
     const archived = await gka("/api/weekly-reset", "POST", { confirmed: true });
     assert.equal(archived.status, 201);
     assert.deepEqual(archived.data.discordWarnings, []);
-    assert.equal(webhookMessages.length, 2);
+    assert.equal(webhookMessages.length, 3);
     assert.equal(directMessages.length, 0);
-    assert.ok(webhookMessages.every((message) => message.url === weeklyWebhookUrl));
+    assert.deepEqual(webhookMessages.map((message) => message.url), [
+      weeklyWebhookUrl, weeklyWebhookUrl, weeklyMissingWebhookUrl
+    ]);
     const weeklySummary = webhookMessages[0].payload.embeds[0];
     assert.match(weeklySummary.title, /Итоги недели/);
     assert.match(weeklySummary.description, /weekly-lawyer/);
     assert.match(weeklySummary.description, /Вызовы: 1 · Иски: 1 · Залоги: 1/);
     assert.match(weeklySummary.description, /Всего: вызовов — 1, исков — 1, залогов — 1/);
+    assert.doesNotMatch(weeklySummary.description, /Заместитель/);
     const resetAnnouncement = webhookMessages[1].payload.embeds[0];
     assert.match(resetAnnouncement.title, /НОВАЯ НЕДЕЛЯ НАЧАТА/);
     assert.match(resetAnnouncement.description, /счётчики вызовов, исков и залогов начинаются с нуля/);
     assert.match(resetAnnouncement.description, /сохранены в профилях на портале/);
+    const missingReports = webhookMessages[2].payload.embeds[0];
+    assert.match(missingReports.title, /Нет отчёта о вызовах/);
+    assert.match(missingReports.description, /Заместитель.*отчёт о вызовах не подан/);
     const runId = archived.data.run.id;
     assert.deepEqual(archived.data.run.counts, preview.data.counts);
     assert.equal(db.prepare("SELECT archived_at FROM applications WHERE id = ?").get(finalizedApplicationId).archived_at !== null, true);
@@ -4128,13 +4505,19 @@ test("GKA weekly reset archives only selected completed data and can restore it"
     assert.deepEqual(history.data.runs[0].counts, preview.data.counts);
 
     const secondRun = await gka("/api/weekly-reset", "POST", { confirmed: true });
-    assert.deepEqual(secondRun.data.run.counts, { calendar: 0, applications: 0, absences: 0, reprimands: 0 });
-    assert.equal(webhookMessages.length, 4);
+    assert.deepEqual(secondRun.data.run.counts, {
+      calendar: 0, applications: 0, absences: 0, reprimands: 0, pendingAudits: 0
+    });
+    assert.equal(webhookMessages.length, 5);
     assert.equal(directMessages.length, 0);
-    assert.match(webhookMessages[2].payload.embeds[0].description, /Всего: вызовов — 0, исков — 0, залогов — 0/);
+    assert.equal(webhookMessages[3].url, weeklyWebhookUrl);
+    assert.match(webhookMessages[3].payload.embeds[0].title, /НОВАЯ НЕДЕЛЯ НАЧАТА/);
+    assert.equal(webhookMessages[4].url, weeklyMissingWebhookUrl);
     const restored = await gka(`/api/weekly-reset/${runId}/restore`, "POST", {});
     assert.equal(restored.status, 200);
-    assert.deepEqual(restored.data.run.counts, preview.data.counts);
+    assert.deepEqual(restored.data.run.counts, {
+      calendar: 1, applications: 1, absences: 1, reprimands: 1
+    });
     assert.equal(db.prepare("SELECT archived_at FROM applications WHERE id = ?").get(finalizedApplicationId).archived_at, null);
     assert.equal(db.prepare("SELECT archived_at FROM calendar_events WHERE id = ?").get(completedEventId).archived_at, null);
     assert.equal(db.prepare("SELECT archived_at FROM reprimands WHERE id = ?").get(reprimandId).archived_at, null);
@@ -4279,7 +4662,10 @@ test("promotion applications send structured Discord embeds without notifying ev
     try {
       assert.equal((await manager("/api/auth/login", "POST", { username: "profile-gka", password })).status, 200);
       assert.equal((await member("/api/auth/login", "POST", { username: "profile-lawyer", password })).status, 200);
-      assert.equal((await member("/api/profile")).status, 200);
+      const emptyProfile = await member("/api/profile");
+      assert.equal(emptyProfile.status, 200);
+      assert.equal(emptyProfile.data.memberProfileComplete, false);
+      assert.equal((await member("/api/activity-reports", "POST", {})).status, 409);
       assert.equal((await member("/api/profile", "PATCH", {
         forumProfileUrl: "https://example.test/members/not-the-official-forum/"
       })).status, 400);
@@ -4288,6 +4674,47 @@ test("promotion applications send structured Discord embeds without notifying ev
       });
       assert.equal(linked.status, 200);
       assert.equal(linked.data.verified, false);
+      assert.equal((await member("/api/profile")).data.memberProfileComplete, false);
+      assert.equal((await member("/api/profile", "PATCH", {
+        memberProfile: {
+          characterFullName: "Адвокат Тестовый",
+          passportNumber: "TEST-12345",
+          position: "Адвокат",
+          phone: "+1 (555) 123-4567",
+          discordEmail: "wrong@example.com",
+          forumProfileUrl: linked.data.forumProfileUrl
+        }
+      })).status, 400);
+      const savedMemberProfile = await member("/api/profile", "PATCH", {
+        memberProfile: {
+          characterFullName: "Адвокат Тестовый",
+          passportNumber: "TEST-12345",
+          position: "Адвокат",
+          phone: "+1 (555) 123-4567",
+          discordEmail: "tester@sa.com",
+          forumProfileUrl: linked.data.forumProfileUrl
+        }
+      });
+      assert.equal(savedMemberProfile.status, 200);
+      assert.equal(savedMemberProfile.data.memberProfileComplete, true);
+      const afterProfileSave = await member("/api/profile");
+      assert.equal(afterProfileSave.data.profile.character_full_name, "Адвокат Тестовый");
+      assert.equal(afterProfileSave.data.profile.passport_number, "TEST-12345");
+      assert.equal(db.prepare("SELECT role FROM users WHERE id = ?").get(memberId).role, "Адвокат");
+      assert.equal((await member("/api/activity-reports", "POST", {})).status, 400);
+      const editedMemberProfile = await member("/api/profile", "PATCH", {
+        memberProfile: {
+          characterFullName: "Обновлённое имя",
+          passportNumber: "TEST-12345",
+          position: "Ст.Адвокат",
+          phone: "+1 (555) 123-4567",
+          discordEmail: "tester@sa.com",
+          forumProfileUrl: linked.data.forumProfileUrl
+        }
+      });
+      assert.equal(editedMemberProfile.status, 200);
+      assert.equal((await member("/api/profile")).data.profile.character_full_name, "Обновлённое имя");
+      assert.equal(db.prepare("SELECT role FROM users WHERE id = ?").get(memberId).role, "Адвокат");
 
       assert.equal((await manager(`/api/members/${memberId}`, "PATCH", {
         memberSince, forumProfileVerified: true
@@ -4324,6 +4751,7 @@ test("promotion applications send structured Discord embeds without notifying ev
       })).status, 201);
 
       const profile = await member("/api/profile");
+      assert.equal(profile.data.memberProfileComplete, true);
       assert.equal(profile.data.profile.forum_profile_url, "https://forum.gta5rp.com/members/profile-lawyer.123/");
       assert.ok(profile.data.profile.forum_profile_verified_at);
       assert.equal(profile.data.profile.member_since, memberSince);

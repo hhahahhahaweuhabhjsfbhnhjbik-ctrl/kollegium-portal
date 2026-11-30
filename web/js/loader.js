@@ -1,6 +1,6 @@
-const assetVersion = new URL(import.meta.url).searchParams.get("v") || "20261129-16";
+const assetVersion = new URL(import.meta.url).searchParams.get("v") || "20261130-2";
 const appUrl = `/api/frontend/app-part?v=${encodeURIComponent(assetVersion)}`;
-const stylesheetAssets = ["base.css", "theme.css", "awards.css"];
+const stylesheetAssets = ["base.css", "theme.css", "awards.css", "audit.css", "path.css"];
 const loadingStatus = document.getElementById("session-loading");
 
 async function fetchAssetPart(url, assetName) {

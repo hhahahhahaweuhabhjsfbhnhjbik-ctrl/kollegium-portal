@@ -36,6 +36,7 @@ const user = {
   displayName: "Александр Волков",
   role: "ГКА",
   status: "active",
+  memberProfileComplete: true,
   discordLinked: true,
   discordAvatarUrl: "https://cdn.discordapp.com/avatars/123456789012345678/avatar-hash.png?size=128"
 };
@@ -43,6 +44,12 @@ const profile = {
   id: 1,
   display_name: user.displayName,
   role: user.role,
+  character_full_name: "Александр Волков",
+  passport_number: "TEST-12345",
+  member_position: "ГКА",
+  phone_number: "+1 (555) 123-4567",
+  discord_email: "gka@sa.com",
+  forum_profile_url: "https://forum.gta5rp.com/members/gka.1/",
   approved_call_count: 7,
   member_since: "2025-01-15"
 };
@@ -65,7 +72,7 @@ const award = {
 };
 const responses = {
   "/api/auth/me": { user, csrfToken: "test-csrf" },
-  "/api/profile": { profile, awards: [award], achievements: [] },
+  "/api/profile": { profile, awards: [award], achievements: [], memberProfileComplete: true },
   "/api/discord/status": {
     configured: true,
     botConfigured: true,
@@ -104,6 +111,29 @@ const responses = {
   "/api/activity-reports/101": { ok: true, status: "approved" },
   "/api/auth/logout": { ok: true },
   "/api/applications": { applications: [] },
+  "/api/trainee-path": {
+    currentStage: 1,
+    videoConfigured: false,
+    videoDurationSeconds: 0,
+    videoPositionSeconds: 0,
+    videoCompleted: false,
+    videoError: "Видео ещё не загружено.",
+    quizPassed: false,
+    quizScore: null,
+    quizAttempts: 0,
+    passedSubjects: [],
+    allExamsPassed: false,
+    caseUnlocked: false,
+    caseStatus: "",
+    caseDecision: "",
+    caseConclusion: "",
+    caseReviewComment: "",
+    promotionUnlocked: false,
+    applicationStatus: "",
+    applicationId: null,
+    case: null
+  },
+  "/api/trainee-path/cases/queue": { cases: [] },
   "/api/promotion-decree": { nextNumber: 0, candidates: [], history: [] },
   "/api/exams/law-progress": {
     available: false,
@@ -158,6 +188,29 @@ const responses = {
       lawsuit_count: 0
     }]
   },
+  "/api/personnel-audits": {
+    weekStart: "2026-01-12",
+    members: [{
+      id: 2,
+      display_name: "Новый сотрудник",
+      username: "staff.login",
+      role: "Стажер КА",
+      status: "pending",
+      week_documents: 0,
+      week_lawsuits: 0,
+      week_calls: 0,
+      week_reprimands: 0,
+      score: 30,
+      recommendation: "Выговор",
+      audit_id: 205,
+      audit_status: "pending",
+      audit_version: 1,
+      audit_comment: "",
+      criteria: { discipline: 3, activity: 3, documents: 3, rpQuality: 3 },
+      last_audit_at: null
+    }],
+    events: []
+  },
   "/api/photozot": {
     photos: [
       { label: "LSPD · фото 1", group_key: "lspd", group_label: "LSPD", url: "/photozot/lspd-1.png" },
@@ -176,6 +229,8 @@ const responses = {
   ] },
   "/api/giveaway": {
     enabled: true,
+    canManage: true,
+    prize: 300000,
     weekStart: "2026-01-12",
     weekEnd: "2026-01-18",
     totalPoints: 4,
@@ -227,6 +282,7 @@ virtualConsole.on("error", (...args) => problems.push(`console.error: ${args.joi
 const html = await read("advokate.html");
 const css = await read("web/css/base.css");
 const themeCss = await read("web/css/theme.css");
+const auditCss = await read("web/css/audit.css");
 if (/<(?:button|input|select|textarea)\b[^>]*\bon(?:click|input|change|submit)=/i.test(html)) {
   problems.push("В HTML остался встроенный обработчик события.");
 }
@@ -374,6 +430,14 @@ check(document.querySelector(".auth-brand img")?.getAttribute("src") === "/asset
 const contentArea = document.querySelector(".content-area");
 check([...document.querySelectorAll(".page-view")].every((section) => section.parentElement === contentArea),
   "Все страницы должны оставаться внутри основной области контента.");
+check(!document.querySelector('[data-view="trainee-cases"]')?.classList.contains("hidden"),
+  "Очередь ожиданий решения должна быть видна руководству.");
+await window.navigate("trainee-cases");
+check(document.querySelector("#view-trainee-cases")?.classList.contains("active") &&
+  document.querySelector("#trainee-case-review-list")?.textContent.includes("Новых кейсов пока нет") &&
+  document.querySelector("#career-application-review-list")?.textContent.includes("Нет заявок, ожидающих решения."),
+"Страница ожиданий решения должна загружать пустую очередь кейсов без ошибки.");
+await window.navigate("dashboard");
 check(!document.querySelector("#register-invite") &&
   document.querySelector('#registration-kind option[value="staff"]')?.textContent.includes("после одобрения"),
 "Регистрация сотрудника не должна требовать код приглашения и должна объяснять ожидание одобрения.");
@@ -405,8 +469,8 @@ check(!sidebar?.querySelector(".sidebar-scroll [data-view='rating'], .sidebar-sc
   sidebar?.querySelector(".sidebar-footer [data-view='reports']"),
 "Премии должны быть среди основных разделов, а рейтинги и отчёты — в нижнем блоке сайдбара.");
 check(document.querySelector("#audit-search")?.closest("#view-audit") &&
-  themeCss.includes(".audit-table-wrap { max-height:") &&
-  themeCss.includes("overflow: auto"),
+  auditCss.includes(".audit-table-wrap {") &&
+  auditCss.includes("overflow-y: auto"),
 "Поиск и вертикальная прокрутка должны быть размещены в кадровом аудите.");
 const networkNotice = document.querySelector("#network-notice");
 networkNotice.close();
@@ -476,12 +540,16 @@ for (const view of views) {
   await wait(25);
   check(document.querySelector(`#view-${view}`)?.classList.contains("active"), `Экран «${view}» не открылся.`);
 }
+check(document.querySelector('[data-view="awards"] .nav-label')?.textContent.trim() === "Профиль" &&
+  document.querySelector("#member-profile-position")?.readOnly &&
+  document.querySelector("#member-profile-position")?.value === "ГКА",
+"Профиль должен показывать должность из роли аккаунта без ручного выбора.");
 await window.navigate("audit");
 const auditSearch = document.querySelector("#audit-search");
 auditSearch.value = "pending";
 auditSearch.dispatchEvent(new window.Event("input", { bubbles: true }));
 check(document.querySelectorAll("#auditTableBody tr").length === 1 &&
-  document.querySelector("#audit-member-count")?.textContent.includes("Найдено 1"),
+  document.querySelector("#audit-member-count")?.textContent.includes("1 из 1"),
 "Поиск кадрового аудита должен находить аккаунт по статусу.");
 auditSearch.value = "staff.login";
 auditSearch.dispatchEvent(new window.Event("input", { bubbles: true }));
@@ -489,14 +557,15 @@ check(document.querySelectorAll("#auditTableBody tr").length === 1,
 "Поиск кадрового аудита должен находить аккаунт по логину.");
 auditSearch.value = "нет совпадений";
 auditSearch.dispatchEvent(new window.Event("input", { bubbles: true }));
-check(document.querySelector("#audit-member-count")?.textContent.includes("Найдено 0"),
+check(document.querySelector("#audit-member-count")?.textContent.includes("0 из 1"),
 "Поиск кадрового аудита должен сообщать, если совпадений нет.");
 auditSearch.value = "";
 auditSearch.dispatchEvent(new window.Event("input", { bubbles: true }));
 await window.navigate("giveaway");
 check(requested.includes("GET /api/giveaway") &&
   document.querySelector("#giveaway-ranking")?.textContent.includes("Елена Петрова") &&
-  document.querySelector("#giveaway-total-points")?.textContent.includes("4"),
+  document.querySelector("#giveaway-total-points")?.textContent.includes("4") &&
+  !document.querySelector("#giveaway-admin-panel")?.classList.contains("hidden"),
 "Страница премии должна загружать и отображать рейтинг очков.");
 await window.navigate("practice");
 for (const level of ["rp_easy", "rp_medium", "rp_hard"]) {
@@ -745,6 +814,11 @@ await window.enterSession({
 check([...document.querySelectorAll(".career-general-practice-only")]
   .every((element) => element.classList.contains("hidden")),
 "Стажёру должна быть скрыта общая RP-практика.");
+check(document.body.classList.contains("trainee-learning-mode") &&
+  !document.querySelector("#trainee-path-view")?.classList.contains("hidden") &&
+  document.querySelector("#career-path-legacy")?.classList.contains("hidden") &&
+  !window.viewIsAllowed("dashboard") && !window.viewIsAllowed("tests"),
+"Для стажёра должен открываться только новый маршрут обучения без доступа к обычным разделам.");
 dom.reconfigure({ url: "http://127.0.0.1:3000/page/reports" });
 await window.enterSession({
   user: { ...user, discordLinked: false, discordAvatarUrl: "" },
@@ -753,9 +827,15 @@ await window.enterSession({
 check(!document.querySelector("#user-avatar img") &&
   document.querySelector("#user-avatar")?.textContent === "АВ",
 "Если Discord не привязан, аватар должен возвращаться к инициалам.");
-const approveButton = document.querySelector('#auditTableBody [data-action="update-member-status"]');
+document.querySelector("#auditTableBody [data-audit-open]")?.dispatchEvent(
+  new window.MouseEvent("click", { bubbles: true })
+);
+const approveButton = document.querySelector('#audit-drawer [data-action="update-member-status"]');
 check(approveButton?.textContent.trim() === "Одобрить" && approveButton.dataset.status === "active",
   "ГКА должен одобрять новые аккаунты из кадрового аудита.");
+check(document.querySelectorAll("#audit-drawer .audit-criterion-button").length === 20 &&
+  document.querySelector("#audit-drawer .audit-criterion-button.is-selected")?.textContent === "3",
+"Панель кадрового аудита должна давать руководству четыре шкалы корректировки критериев 1–5.");
 
 check(document.querySelector("#awardsGrid .award-card")?.textContent.includes("Мастер допроса"), "Награда из профиля не отображается.");
 check(document.querySelector("#discord-dm-toggle")?.textContent.trim() === "Выключить уведомления" &&
@@ -825,6 +905,15 @@ check(photoViewer?.classList.contains("hidden"), "Escape должен закры
 check(document.querySelector("#activity-report-list .activity-report-card")?.textContent.includes("CALL-101") &&
   document.querySelector('#activity-report-list [data-status="approved"]'),
 "ГКА должен видеть индивидуальные отчёты и управлять их одобрением.");
+window.updateActivityReportProfileGate(false);
+check(document.querySelector("#activity-report-form")?.classList.contains("hidden") &&
+  !document.querySelector("#member-profile-report-restriction")?.classList.contains("hidden") &&
+  !document.querySelector("#profile-required-badge")?.classList.contains("hidden"),
+"Форма отчёта и красный маркер должны скрывать доступ до заполнения профиля.");
+window.updateActivityReportProfileGate(true);
+check(!document.querySelector("#activity-report-form")?.classList.contains("hidden") &&
+  document.querySelector("#profile-required-badge")?.classList.contains("hidden"),
+"После заполнения профиля отчётная форма должна открываться, а маркер исчезать.");
 document.querySelector('#activity-report-list [data-status="approved"]')?.dispatchEvent(
   new window.MouseEvent("click", { bubbles: true })
 );
@@ -957,44 +1046,126 @@ window.renderAppeals([{
 check(document.querySelectorAll('[data-action="review-career-promotion"]').length === 2 &&
   document.querySelector("#appealsList .career-requirement.is-missing") === null,
 "Полная заявка должна показывать все выполненные условия и действия для рассмотрения.");
-const careerPracticeNav = document.querySelector("#practice-nav");
-window.renderCareerPath({
-  role: "Стажер КА",
+const traineePathExample = {
+  currentStage: 1,
+  videoConfigured: false,
+  videoDurationSeconds: 0,
+  videoPositionSeconds: 0,
+  videoCompleted: false,
+  videoError: "Видео ещё не загружено.",
+  quizPassed: false,
+  quizScore: null,
+  quizAttempts: 0,
   passedSubjects: [],
-  allTestsPassed: false,
-  completedCaseIds: [],
-  requiredCaseCount: 3,
-  completedEvidenceCount: 0,
-  requiredEvidenceCount: 0,
-  practiceSubmitted: false
+  allExamsPassed: false,
+  caseUnlocked: false,
+  caseStatus: "",
+  caseDecision: "",
+  caseReviewComment: "",
+  promotionUnlocked: false,
+  applicationStatus: "",
+  applicationId: null,
+  case: null
+};
+window.renderTraineeLearningPath(traineePathExample);
+check(document.querySelectorAll(".trainee-step:not(:disabled)").length === 1 &&
+  document.querySelector(".trainee-video-placeholder")?.textContent.includes("Видео-лекция ещё не загружена"),
+"До загрузки видео стажёру доступен только первый этап и показана причина ожидания.");
+window.renderTraineeLearningPath({
+  ...traineePathExample,
+  currentStage: 1,
+  videoConfigured: true,
+  videoDurationSeconds: 120,
+  videoPositionSeconds: 0,
+  videoEligibleToComplete: false
 });
-check(!careerPracticeNav.disabled && !careerPracticeNav.classList.contains("locked") &&
-  !document.querySelector('[data-action="career-path-open-ai"]'),
-"Раздел карьерной практики должен открываться для просмотра, а AI Case оставаться закрытым до тестов.");
-window.renderCareerPath({
-  role: "Стажер КА",
+check(!document.querySelector("#trainee-video")?.hasAttribute("controls") &&
+  document.querySelector('[data-action="rewind-trainee-video"]') &&
+  document.querySelector('[data-action="toggle-trainee-mute"]') &&
+  document.querySelector("#trainee-video-volume")?.value === "100" &&
+  document.querySelector("#trainee-video-complete")?.disabled,
+"Видео без полосы перемотки должно иметь отмотку и управление звуком, а подтверждение — быть закрыто до просмотра.");
+window.renderTraineeLearningPath({
+  ...traineePathExample,
+  currentStage: 1,
+  videoConfigured: true,
+  videoDurationSeconds: 120,
+  videoPositionSeconds: 108,
+  videoEligibleToComplete: true
+});
+check(!document.querySelector("#trainee-video-complete")?.disabled &&
+  document.querySelector('.trainee-step[data-stage="2"]')?.disabled,
+"После 90% просмотра появляется ручное подтверждение, но этап вопросов не открывается автоматически.");
+window.renderTraineeLearningPath({
+  ...traineePathExample,
+  currentStage: 2,
+  videoConfigured: true,
+  videoDurationSeconds: 120,
+  videoCompleted: true
+});
+check(!document.querySelector('.trainee-step[data-stage="2"]')?.disabled &&
+  document.querySelector('.trainee-step[data-stage="3"]')?.disabled,
+"Этап вопросов открывается только после просмотра видео, а тесты остаются закрыты.");
+window.renderTraineeLearningPath({
+  ...traineePathExample,
+  currentStage: 3,
+  videoConfigured: true,
+  videoDurationSeconds: 120,
+  videoCompleted: true,
+  quizPassed: true
+});
+check(!document.querySelector('.trainee-step[data-stage="3"]')?.disabled &&
+  document.querySelector('.trainee-step[data-stage="4"]')?.disabled &&
+  window.viewIsAllowed("tests"),
+"Тесты доступны после зачёта видео-викторины, IC-кейс закрыт до сдачи трёх кодексов.");
+window.renderTraineeLearningPath({
+  ...traineePathExample,
+  currentStage: 4,
+  videoConfigured: true,
+  videoDurationSeconds: 120,
+  videoCompleted: true,
+  quizPassed: true,
+  allExamsPassed: true,
   passedSubjects: ["ak", "uk", "pk"],
-  allTestsPassed: true,
-  completedCaseIds: [],
-  requiredCaseCount: 3,
-  completedEvidenceCount: 0,
-  requiredEvidenceCount: 0,
-  practiceSubmitted: false
+  caseUnlocked: true,
+  case: { title: "Учебный кейс", description: "Описание.", decisions: ["Решение 1", "Решение 2"] }
 });
-check(!careerPracticeNav.disabled &&
-  Boolean(document.querySelector('[data-action="career-path-open-ai"]')),
-"После сдачи тестов переход к карьерному AI Case должен открываться.");
-window.renderCareerPath({
-  role: "Стажер КА",
+check(!document.querySelector('.trainee-step[data-stage="4"]')?.disabled &&
+  document.querySelector('.trainee-step[data-stage="5"]')?.disabled &&
+  !document.querySelector("#trainee-case-conclusion"),
+"Заявка на повышение остаётся закрытой, пока наставник не примет кейс.");
+window.renderTraineeLearningPath({
+  ...traineePathExample,
+  currentStage: 5,
+  videoConfigured: true,
+  videoDurationSeconds: 120,
+  videoCompleted: true,
+  quizPassed: true,
+  allExamsPassed: true,
   passedSubjects: ["ak", "uk", "pk"],
-  allTestsPassed: true,
-  completedCaseIds: ["case-1", "case-2", "case-3"],
-  requiredCaseCount: 3,
-  practiceSubmitted: false
+  caseUnlocked: true,
+  caseStatus: "accepted",
+  case: { title: "Учебный кейс", description: "Описание.", decisions: ["Решение 1", "Решение 2"] }
 });
-check(!document.querySelector('[data-action="career-path-open-ai"]') &&
-  document.querySelector("#open-rp-phone")?.disabled,
-"После трёх кейсов стажёру не нужно повторно проходить или запускать AI Case.");
+check(!document.querySelector('.trainee-step[data-stage="5"]')?.disabled &&
+  Boolean(document.querySelector('[data-action="submit-trainee-promotion"]')),
+"Заявка на повышение открывается только после принятого наставником IC-кейса.");
+window.renderTraineeCaseQueue([{
+  user_id: 52,
+  display_name: "<img src=x onerror=alert(1)>",
+  username: "trainee-52",
+  role: "Стажер КА",
+  case_decision: "Сначала уточнить факты.",
+  case_submitted_at: "2026-11-30 12:00:00"
+}]);
+check(document.querySelectorAll(".trainee-review-card").length === 1 &&
+  document.querySelector(".trainee-review-card h3")?.textContent === "<img src=x onerror=alert(1)>" &&
+  !document.querySelector(".trainee-review-card img") &&
+  document.querySelectorAll('[data-action="review-trainee-case"]').length === 2,
+"Очередь проверки безопасно показывает данные стажёра и даёт действия принять/вернуть кейс.");
+window.renderTraineeCaseQueue([]);
+check(document.querySelector("#trainee-case-review-list")?.textContent.includes("Новых кейсов пока нет"),
+"Очередь проверки показывает понятное пустое состояние.");
 window.renderCareerPath({
   role: "Юрист",
   passedSubjects: [],

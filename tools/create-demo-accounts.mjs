@@ -4,12 +4,19 @@ import { fileURLToPath } from "node:url";
 import { createPortalServer } from "../server.mjs";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const dbPath = path.join(root, "data", "demo-portal.sqlite");
+const dbPath = path.resolve(root, process.env.DEMO_DB_PATH || path.join("data", "demo-roles-v3.sqlite"));
+const protectedDemoDbPaths = ["demo-roles.sqlite", "demo-roles-v2.sqlite"]
+  .map((name) => path.resolve(root, "data", name).toLowerCase());
+if (protectedDemoDbPaths.includes(dbPath.toLowerCase())) {
+  throw new Error("Выберите новую отдельную DEMO_DB_PATH; предыдущие демо-БД защищены от изменений.");
+}
 const portal = createPortalServer({ dbPath, cookieSecure: false });
 const db = portal.portalDb;
 const accounts = [
   { username: "demo-trainee", displayName: "Демо-стажёр", role: "Стажер КА" },
-  { username: "demo-lawyer", displayName: "Демо-юрист", role: "Юрист" }
+  { username: "demo-lawyer", displayName: "Демо-юрист", role: "Юрист" },
+  { username: "demo-attorney", displayName: "Демо-адвокат", role: "Адвокат" },
+  { username: "demo-deputy", displayName: "Демо-заместитель", role: "ЗГКА" }
 ];
 
 try {
@@ -45,7 +52,7 @@ try {
     throw error;
   }
 
-  console.log("Созданы аккаунты в отдельной БД data/demo-portal.sqlite:");
+  console.log(`Созданы аккаунты в отдельной БД ${path.relative(root, dbPath)}:`);
   for (const { username, password, role } of credentials) {
     console.log(`${role}: логин ${username}, пароль ${password}`);
   }
