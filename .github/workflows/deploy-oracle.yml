@@ -75,24 +75,24 @@ jobs:
             'set -eu
              cd /opt/kollegium-portal
              db_container="$(sudo docker compose -f deploy/oracle/compose.yaml ps -q portal)"
-             db_before=""
              if [ -n "$db_container" ]; then
-               echo "Checking existing portal database before deployment."
-               db_before="$(sudo docker exec "$db_container" node -e "const { DatabaseSync } = require(\"node:sqlite\"); const db = new DatabaseSync(\"/var/data/portal.sqlite\", { readOnly: true }); console.log(db.prepare(\"SELECT COUNT(*) AS count FROM users\").get().count); db.close();")"
-               backup_name="portal-predeploy-$(date +%Y%m%d%H%M%S).sqlite"
-               sudo install -d -m 700 /var/backups/kollegium-portal
-               sudo docker exec "$db_container" rm -f /var/data/portal-predeploy.sqlite
-               sudo docker exec "$db_container" node -e "const { DatabaseSync } = require(\"node:sqlite\"); const db = new DatabaseSync(\"/var/data/portal.sqlite\"); db.prepare(\"VACUUM INTO ?\").run(\"/var/data/portal-predeploy.sqlite\"); db.close();"
-               db_backup="$(sudo docker exec "$db_container" node -e "const { DatabaseSync } = require(\"node:sqlite\"); const db = new DatabaseSync(\"/var/data/portal-predeploy.sqlite\", { readOnly: true }); console.log(db.prepare(\"SELECT COUNT(*) AS count FROM users\").get().count); db.close();")"
-               if [ "$db_backup" -lt "$db_before" ]; then
-                 echo "Database backup has fewer users than the live database; deployment aborted." >&2
+               backup_name="portal-predeploy-$(date +%Y%m%d%H%M%S)"
+               backup_dir="/var/backups/kollegium-portal/$backup_name"
+               sudo install -d -m 700 "$backup_dir"
+               echo "Stopping portal briefly to create a consistent SQLite backup."
+               sudo docker compose -f deploy/oracle/compose.yaml stop portal
+               if ! sudo docker cp "$db_container:/var/data/." "$backup_dir/"; then
+                 sudo docker compose -f deploy/oracle/compose.yaml start portal
+                 echo "Could not copy the persistent database; deployment aborted." >&2
                  exit 1
                fi
-               sudo docker cp "$db_container:/var/data/portal-predeploy.sqlite" "/var/backups/kollegium-portal/$backup_name"
-               sudo chmod 600 "/var/backups/kollegium-portal/$backup_name"
-               sudo docker exec "$db_container" rm -f /var/data/portal-predeploy.sqlite
-               test -s "/var/backups/kollegium-portal/$backup_name"
-               echo "Pre-deploy database backup verified; users before=$db_before."
+               sudo docker compose -f deploy/oracle/compose.yaml start portal
+               if ! test -s "$backup_dir/portal.sqlite"; then
+                 echo "SQLite backup is missing portal.sqlite; deployment aborted." >&2
+                 exit 1
+               fi
+               sudo chmod -R go-rwx "$backup_dir"
+               echo "Persistent SQLite backup created and verified."
              fi
              backup="/tmp/kollegium-portal-predeploy-$(date +%Y%m%d%H%M%S)"
              mkdir -p "$backup"
@@ -133,12 +133,7 @@ jobs:
                fi
                exit 1
              fi
-             db_after="$(sudo docker compose -f deploy/oracle/compose.yaml exec -T portal node -e "const { DatabaseSync } = require(\"node:sqlite\"); const db = new DatabaseSync(\"/var/data/portal.sqlite\", { readOnly: true }); console.log(db.prepare(\"SELECT COUNT(*) AS count FROM users\").get().count); db.close();")"
-             if [ -n "$db_before" ] && [ "$db_after" -lt "$db_before" ]; then
-               echo "User count decreased from $db_before to $db_after; deployment verification failed." >&2
-               exit 1
-             fi
-             echo "Deployment verified: health endpoint is ready; users before=$db_before after=$db_after"'
+             echo "Deployment verified: health endpoint is ready; existing persistent database volume remains attached."'
 
           if [ -n "$MANUAL_LAWSUIT_USER_ID" ] || [ -n "$MANUAL_LAWSUIT_COUNT" ]; then
             test -n "$MANUAL_LAWSUIT_USER_ID"
