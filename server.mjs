@@ -100,18 +100,29 @@ const activityReportTypes = Object.freeze({
   bail: "Залог"
 });
 const personnelAuditFormula = Object.freeze({
-  base: 30,
+  base: 50,
   document: 3.2,
   lawsuit: 7,
   call: 1.5,
-  reprimand: 18
+  bail: 2,
+  prosecutorComplaint: 2,
+  reprimand: 18,
+  manualCriterion: 5,
+  missingReport: 5
 });
 const personnelAuditRecommendations = Object.freeze([
   { minimum: 85, decision: "К повышению" },
-  { minimum: 70, decision: "Оставить" },
-  { minimum: 50, decision: "Предупреждение" },
-  { minimum: 30, decision: "Выговор" },
+  { minimum: 50, decision: "Оставить" },
+  { minimum: 30, decision: "Предупреждение" },
+  { minimum: 15, decision: "Выговор" },
   { minimum: 0, decision: "Уволить" }
+]);
+const personnelAuditRequiredReports = Object.freeze([
+  ["documents", "документы"],
+  ["lawsuits", "иски"],
+  ["calls", "вызовы"],
+  ["bails", "залоги"],
+  ["prosecutorComplaints", "жалобы в прокуратуру"]
 ]);
 const activityReportCallRoles = new Set(["Адвокат", "Ст.Адвокат", "ЗГКА", "ГКА"]);
 const giveawayPointsPerReport = Object.freeze({ call: 1, bail: 2 });
@@ -200,24 +211,157 @@ function personnelAuditWeekStart(date = new Date()) {
   return start.toISOString().slice(0, 10);
 }
 
-function personnelAuditScore(counts) {
+function normalizedPersonnelAuditCriteria(criteria = {}) {
+  return {
+    discipline: Number(criteria.discipline) || 3,
+    activity: Number(criteria.activity) || 3,
+    documents: Number(criteria.documents) || 3,
+    rpQuality: Number(criteria.rpQuality) || 3
+  };
+}
+
+function personnelAuditScore(counts, criteria = {}, applyMissingReportPenalty = false) {
+  const manualCriteria = normalizedPersonnelAuditCriteria(criteria);
+  const missingReportTypes = applyMissingReportPenalty
+    ? personnelAuditRequiredReports.filter(([key]) => Number(counts[key] || 0) === 0)
+    : [];
+  const manualAdjustment = Object.values(manualCriteria)
+    .reduce((total, value) => total + (value - 3) * personnelAuditFormula.manualCriterion, 0);
   const rawScore = personnelAuditFormula.base +
     Number(counts.documents || 0) * personnelAuditFormula.document +
     Number(counts.lawsuits || 0) * personnelAuditFormula.lawsuit +
-    Number(counts.calls || 0) * personnelAuditFormula.call -
-    Number(counts.reprimands || 0) * personnelAuditFormula.reprimand;
+    Number(counts.calls || 0) * personnelAuditFormula.call +
+    Number(counts.bails || 0) * personnelAuditFormula.bail +
+    Number(counts.prosecutorComplaints || 0) * personnelAuditFormula.prosecutorComplaint -
+    Number(counts.reprimands || 0) * personnelAuditFormula.reprimand +
+    manualAdjustment -
+    missingReportTypes.length * personnelAuditFormula.missingReport;
   const score = Math.max(0, Math.min(100, Math.round(rawScore)));
   const recommendation = personnelAuditRecommendations.find((item) => score >= item.minimum);
-  return { score, recommendation: recommendation.decision };
+  return {
+    score,
+    recommendation: recommendation.decision,
+    missingReportTypes: missingReportTypes.map(([, label]) => label)
+  };
 }
 
-function personnelAuditScoreForRole(role, counts) {
-  const result = personnelAuditScore(counts);
+function personnelAuditScoreForRole(role, counts, criteria, applyMissingReportPenalty = false) {
+  const result = personnelAuditScore(counts, criteria, applyMissingReportPenalty);
   if (["ГКА", "ЗГКА"].includes(role) &&
       ["Предупреждение", "Выговор", "Уволить"].includes(result.recommendation)) {
     return { ...result, recommendation: "Оставить" };
   }
   return result;
+}
+
+function shiftPersonnelAuditWeek(weekStart, days) {
+  const date = new Date(`${weekStart}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function personnelAuditCountsForWeek(db, userId, weekStart) {
+  const weekEnd = shiftPersonnelAuditWeek(weekStart, 7);
+  const counts = db.prepare(`SELECT
+      (SELECT COUNT(*) FROM documents d WHERE d.user_id = ? AND d.forum_status != 'rejected'
+        AND d.created_at >= ? AND d.created_at < ?) AS documents,
+      (SELECT COUNT(*) FROM lawsuits l WHERE l.user_id = ? AND l.status != 'rejected'
+        AND l.created_at >= ? AND l.created_at < ?) +
+      (SELECT COUNT(*) FROM giveaway_lawsuit_point_entries e WHERE e.user_id = ?
+        AND e.created_at >= ? AND e.created_at < ?) +
+      (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = ? AND ar.report_type = 'lawsuit'
+        AND ar.status != 'rejected' AND ar.occurred_at >= ? AND ar.occurred_at < ?) AS lawsuits,
+      (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = ? AND ar.report_type = 'call'
+        AND ar.status != 'rejected' AND ar.occurred_at >= ? AND ar.occurred_at < ?) AS calls,
+      (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = ? AND ar.report_type = 'bail'
+        AND ar.status != 'rejected' AND ar.occurred_at >= ? AND ar.occurred_at < ?) AS bails,
+      (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = ? AND ar.report_type = 'prosecutor_complaint'
+        AND ar.status != 'rejected' AND ar.occurred_at >= ? AND ar.occurred_at < ?) AS prosecutorComplaints,
+      (SELECT COUNT(*) FROM reprimands r WHERE r.user_id = ? AND r.revoked_at IS NULL
+        AND r.created_at >= ? AND r.created_at < ?) AS reprimands`)
+    .get(
+      userId, weekStart, weekEnd,
+      userId, weekStart, weekEnd, userId, weekStart, weekEnd,
+      userId, weekStart, weekEnd,
+      userId, weekStart, weekEnd,
+      userId, weekStart, weekEnd,
+      userId, weekStart, weekEnd
+    );
+  return Object.fromEntries(Object.entries(counts).map(([key, value]) => [key, Number(value || 0)]));
+}
+
+export function finalizePreviousPersonnelAuditWeek(db, today = dateInTimeZone()) {
+  const currentWeekStart = personnelAuditWeekStart(new Date(`${today}T00:00:00.000Z`));
+  const closedWeekStart = shiftPersonnelAuditWeek(currentWeekStart, -7);
+  const weekEnd = shiftPersonnelAuditWeek(closedWeekStart, 7);
+  const members = db.prepare(`SELECT id, role, member_since, created_at FROM users
+    WHERE status = 'active' AND role != ?`).all(citizenRole);
+  const insertAudit = db.prepare(`INSERT INTO personnel_audits
+      (user_id, week_start, score, recommendation, comment, criteria_json, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, NULL)
+    ON CONFLICT(user_id, week_start) DO NOTHING`);
+  const updateAudit = db.prepare(`UPDATE personnel_audits SET score = ?, recommendation = ?,
+      comment = ?, criteria_json = ?, status = ?, reviewed_by = ?, reviewed_at = ?,
+      version = version + 1, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?`);
+  for (const member of members) {
+    const serviceStart = String(member.member_since || member.created_at || "").slice(0, 10);
+    if (!serviceStart || serviceStart > closedWeekStart) continue;
+    const existing = db.prepare(`SELECT id, score, recommendation, status, comment, criteria_json,
+        reviewed_by, reviewed_at FROM personnel_audits WHERE user_id = ? AND week_start = ?`)
+      .get(member.id, closedWeekStart);
+    const existingCriteria = existing
+      ? parseStoredJson(existing.criteria_json || "{}", "критерии кадрового аудита")
+      : {};
+    if (existingCriteria.finalizedWeek === closedWeekStart) continue;
+    const counts = personnelAuditCountsForWeek(db, member.id, closedWeekStart);
+    const missingReportTypes = personnelAuditRequiredReports
+      .filter(([key]) => Number(counts[key] || 0) === 0)
+      .map(([, label]) => label);
+    const criteria = normalizedPersonnelAuditCriteria(existingCriteria);
+    const result = personnelAuditScoreForRole(member.role, counts, criteria, true);
+    const hasManualDecision = Boolean(existing && db.prepare(`SELECT 1 FROM personnel_audit_events
+      WHERE audit_id = ? AND event_type IN ('decision_created', 'decision_edited') LIMIT 1`)
+      .get(existing.id));
+    const recommendation = hasManualDecision ? existing.recommendation : result.recommendation;
+    const criteriaJson = JSON.stringify({
+      ...criteria,
+      metrics: counts,
+      missingReportTypes: result.missingReportTypes,
+      finalizedWeek: closedWeekStart
+    });
+    const summary = missingReportTypes.length
+      ? `Итоги недели ${closedWeekStart}: нет отчётов — ${missingReportTypes.join(", ")}.`
+      : `Итоги недели ${closedWeekStart}: обязательные отчёты присутствуют.`;
+    const comment = existing && hasManualDecision ? existing.comment : summary;
+    if (existing) {
+      const scoreChanged = Number(existing.score) !== result.score ||
+        (!hasManualDecision && existing.recommendation !== result.recommendation);
+      updateAudit.run(
+        result.score, recommendation, comment, criteriaJson,
+        scoreChanged && existing.status !== "pending" ? "pending" : existing.status,
+        scoreChanged ? null : existing.reviewed_by,
+        scoreChanged ? null : existing.reviewed_at,
+        existing.id
+      );
+    } else {
+      insertAudit.run(
+        member.id, closedWeekStart, result.score, recommendation, comment, criteriaJson
+      );
+    }
+    const audit = db.prepare("SELECT id FROM personnel_audits WHERE user_id = ? AND week_start = ?")
+      .get(member.id, closedWeekStart);
+    recordPersonnelAuditEvent(db, {
+      auditId: audit.id,
+      actorId: null,
+      targetUserId: member.id,
+      eventType: "weekly_report_audit",
+      decision: recommendation,
+      score: result.score,
+      comment: summary
+    });
+  }
+  return { closedWeekStart, weekEnd };
 }
 
 function recordPersonnelAuditEvent(db, {
@@ -282,10 +426,16 @@ function schedulePersonnelVacationExpiry(db) {
     } catch (error) {
       console.error("Personnel vacation expiry failed:", error.message);
     }
+    try {
+      finalizePreviousPersonnelAuditWeek(db);
+    } catch (error) {
+      console.error("Personnel weekly audit finalization failed:", error.message);
+    }
     timer = setTimeout(run, millisecondsUntilNextMoscowMidnight());
     timer.unref?.();
   };
   expirePersonnelVacations(db);
+  finalizePreviousPersonnelAuditWeek(db);
   timer = setTimeout(run, millisecondsUntilNextMoscowMidnight());
   timer.unref?.();
   return () => clearTimeout(timer);
@@ -2388,12 +2538,14 @@ export async function runDiscordPortalCommand({
   if (commandName === "profile") {
     const data = db.prepare(`SELECT
         (SELECT COUNT(*) FROM documents WHERE user_id = ? AND forum_status = 'approved') AS documents,
+        COALESCE((SELECT manual_lawsuits FROM users WHERE id = ?), 0) +
+          (SELECT COUNT(*) FROM lawsuits WHERE user_id = ? AND status != 'rejected') AS total_lawsuits,
         (SELECT COUNT(*) FROM lawsuits WHERE user_id = ? AND status NOT IN ('decided','rejected')) AS active_lawsuits,
         (SELECT COUNT(*) FROM applications WHERE assigned_to = ? AND type IN ('citizen_help','citizen_complaint') AND completed_at IS NOT NULL) AS closed_cases,
         (SELECT COUNT(*) FROM tasks t JOIN task_assignees a ON a.task_id = t.id
           WHERE a.user_id = ? AND t.status = 'completed') AS completed_tasks`)
-      .get(account.id, account.id, account.id, account.id);
-    return `Профиль: ${account.display_name}\nДолжность: ${account.role}\nОдобрено документов: ${data.documents}\nАктивных судебных дел: ${data.active_lawsuits}\nЗакрытых обращений: ${data.closed_cases}\nВыполненных поручений: ${data.completed_tasks}`;
+      .get(account.id, account.id, account.id, account.id, account.id, account.id);
+    return `Профиль: ${account.display_name}\nДолжность: ${account.role}\nОдобрено документов: ${data.documents}\nИсков всего: ${data.total_lawsuits}\nАктивных судебных дел: ${data.active_lawsuits}\nЗакрытых обращений: ${data.closed_cases}\nВыполненных поручений: ${data.completed_tasks}`;
   }
 
   if (commandName === "cases") {
@@ -8257,21 +8409,47 @@ ${examples}
           }
           expirePersonnelVacations(db);
           const weekStart = personnelAuditWeekStart();
+          const weekEnd = shiftPersonnelAuditWeek(weekStart, 7);
           const members = db.prepare(`SELECT users.id, users.username, users.display_name, users.email,
               users.role, users.status, users.vacation_until, users.created_at, users.reattest_due, users.last_login,
               users.member_since, users.version AS member_version,
               (SELECT COUNT(*) FROM documents d WHERE d.user_id = users.id
-                AND d.forum_status = 'approved' AND d.created_at >= ?) AS week_documents,
+                AND d.forum_status != 'rejected' AND d.created_at >= ? AND d.created_at < ?) AS week_documents,
               (SELECT COUNT(*) FROM lawsuits l WHERE l.user_id = users.id
-                AND l.status != 'rejected' AND l.created_at >= ?) AS week_lawsuits,
+                AND l.status != 'rejected' AND l.created_at >= ? AND l.created_at < ?) +
+              (SELECT COUNT(*) FROM giveaway_lawsuit_point_entries e WHERE e.user_id = users.id
+                AND e.created_at >= ? AND e.created_at < ?) +
               (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = users.id
-                AND ar.report_type = 'call' AND ar.status = 'approved' AND ar.occurred_at >= ?) AS week_calls,
+                AND ar.report_type = 'lawsuit' AND ar.status != 'rejected'
+                AND ar.occurred_at >= ? AND ar.occurred_at < ?) AS week_lawsuits,
+              (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = users.id
+                AND ar.report_type = 'call' AND ar.status != 'rejected'
+                AND ar.occurred_at >= ? AND ar.occurred_at < ?) AS week_calls,
+              (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = users.id
+                AND ar.report_type = 'bail' AND ar.status != 'rejected'
+                AND ar.occurred_at >= ? AND ar.occurred_at < ?) AS week_bails,
+              (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = users.id
+                AND ar.report_type = 'prosecutor_complaint' AND ar.status != 'rejected'
+                AND ar.occurred_at >= ? AND ar.occurred_at < ?) AS week_prosecutor_complaints,
               (SELECT COUNT(*) FROM reprimands r WHERE r.user_id = users.id
-                AND r.revoked_at IS NULL AND r.created_at >= ?) AS week_reprimands,
+                AND r.revoked_at IS NULL AND r.created_at >= ? AND r.created_at < ?) AS week_reprimands,
+              (SELECT COUNT(*) FROM documents d WHERE d.user_id = users.id
+                AND d.forum_status != 'rejected') AS total_documents,
+              COALESCE(users.manual_lawsuits, 0) +
+              (SELECT COUNT(*) FROM lawsuits l WHERE l.user_id = users.id
+                AND l.status != 'rejected') AS total_lawsuits,
+              (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = users.id
+                AND ar.report_type = 'call' AND ar.status != 'rejected') AS total_calls,
+              (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = users.id
+                AND ar.report_type = 'bail' AND ar.status != 'rejected') AS total_bails,
+              (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = users.id
+                AND ar.report_type = 'prosecutor_complaint' AND ar.status != 'rejected') AS total_prosecutor_complaints,
+              (SELECT COUNT(*) FROM reprimands r WHERE r.user_id = users.id
+                AND r.revoked_at IS NULL) AS total_reprimands,
               (SELECT MAX(COALESCE(a.reviewed_at, a.created_at)) FROM personnel_audits a
                 WHERE a.user_id = users.id) AS last_audit_at,
               current_audit.id AS audit_id, current_audit.status AS audit_status,
-              current_audit.comment AS audit_comment, current_audit.criteria_json,
+              current_audit.score AS saved_score, current_audit.comment AS audit_comment, current_audit.criteria_json,
               current_audit.version AS audit_version, current_audit.recommendation AS saved_recommendation
             FROM users
             LEFT JOIN personnel_audits current_audit
@@ -8282,27 +8460,62 @@ ${examples}
               WHEN 'Адвокат' THEN 4 WHEN 'Юрист' THEN 5 WHEN 'Стажер КА' THEN 6 ELSE 7 END,
               CASE users.status WHEN 'active' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,
               users.display_name COLLATE NOCASE`)
-            .all(weekStart, weekStart, weekStart, weekStart, weekStart, citizenRole)
+            .all(
+              weekStart, weekEnd,
+              weekStart, weekEnd, weekStart, weekEnd, weekStart, weekEnd,
+              weekStart, weekEnd,
+              weekStart, weekEnd,
+              weekStart, weekEnd,
+              weekStart, weekEnd,
+              weekStart, citizenRole
+            )
             .map((member) => {
-              const { score, recommendation } = personnelAuditScoreForRole(member.role, {
+              const criteria = parseStoredJson(member.criteria_json || "{}", "критерии кадрового аудита");
+              const metrics = {
                 documents: member.week_documents,
                 lawsuits: member.week_lawsuits,
                 calls: member.week_calls,
+                bails: member.week_bails,
+                prosecutorComplaints: member.week_prosecutor_complaints,
                 reprimands: member.week_reprimands
-              });
+              };
+              const computed = personnelAuditScoreForRole(member.role, metrics, criteria);
               return {
                 ...member,
-                score,
+                score: member.audit_status === "approved" && Number.isFinite(Number(member.saved_score))
+                  ? Number(member.saved_score)
+                  : computed.score,
+                audit_metrics: metrics,
                 recommendation: member.audit_id
                   ? member.saved_recommendation
-                  : recommendation,
-                criteria: parseStoredJson(member.criteria_json || "{}", "критерии кадрового аудита")
+                  : computed.recommendation,
+                criteria
+              };
+            });
+          const historicalAudits = db.prepare(`SELECT a.id AS audit_id, a.user_id, a.week_start,
+              a.score, a.recommendation, a.status AS audit_status, a.comment AS audit_comment,
+              a.criteria_json, a.version AS audit_version, u.username, u.display_name, u.role,
+              u.email, u.member_since, u.status
+            FROM personnel_audits a JOIN users u ON u.id = a.user_id
+            WHERE a.week_start < ? ORDER BY a.week_start DESC,
+              CASE a.status WHEN 'pending' THEN 0 ELSE 1 END,
+              a.score ASC, u.display_name COLLATE NOCASE LIMIT 500`)
+            .all(weekStart)
+            .map((audit) => {
+              const criteria = parseStoredJson(audit.criteria_json || "{}", "критерии кадрового аудита");
+              return {
+                ...audit,
+                criteria,
+                audit_metrics: criteria.metrics || personnelAuditCountsForWeek(db, audit.user_id, audit.week_start)
               };
             });
           return sendJson(res, 200, {
             weekStart,
             formula: personnelAuditFormula,
+            recommendations: personnelAuditRecommendations,
+            requiredReports: personnelAuditRequiredReports.map(([key, label]) => ({ key, label })),
             members,
+            historicalAudits,
             events: db.prepare(`SELECT e.id, e.audit_id, e.target_user_id, e.event_type, e.decision,
                 e.score, e.comment, e.created_at, actor.display_name AS actor_name,
                 target.display_name AS target_name
@@ -8323,17 +8536,8 @@ ${examples}
           const weekStart = personnelAuditWeekStart();
           db.exec("BEGIN IMMEDIATE");
           try {
-            const target = db.prepare(`SELECT id, role, status, version,
-                (SELECT COUNT(*) FROM documents d WHERE d.user_id = users.id
-                  AND d.forum_status = 'approved' AND d.created_at >= ?) AS documents,
-                (SELECT COUNT(*) FROM lawsuits l WHERE l.user_id = users.id
-                  AND l.status != 'rejected' AND l.created_at >= ?) AS lawsuits,
-                (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = users.id
-                  AND ar.report_type = 'call' AND ar.status = 'approved' AND ar.occurred_at >= ?) AS calls,
-                (SELECT COUNT(*) FROM reprimands r WHERE r.user_id = users.id
-                  AND r.revoked_at IS NULL AND r.created_at >= ?) AS reprimands
-              FROM users WHERE id = ? AND role != ?`)
-              .get(weekStart, weekStart, weekStart, weekStart, targetUserId, citizenRole);
+            const target = db.prepare(`SELECT id, role, status, version
+              FROM users WHERE id = ? AND role != ?`).get(targetUserId, citizenRole);
             if (!target) throw new HttpError(404, "Сотрудник не найден.");
             if (Number(target.id) === Number(user.id)) {
               throw new HttpError(409, "Нельзя применять кадровое решение к самому себе.");
@@ -8368,7 +8572,9 @@ ${examples}
                   criteria[name] < 1 || criteria[name] > 5)) {
               throw new HttpError(400, "Оцените все четыре критерия по шкале от 1 до 5.");
             }
-            const { score } = personnelAuditScoreForRole(target.role, target);
+            const normalizedCriteria = normalizedPersonnelAuditCriteria(criteria);
+            const metrics = personnelAuditCountsForWeek(db, target.id, weekStart);
+            const { score } = personnelAuditScoreForRole(target.role, metrics, normalizedCriteria);
             const existing = db.prepare("SELECT id FROM personnel_audits WHERE user_id = ? AND week_start = ?")
               .get(target.id, weekStart);
             if (existing) {
@@ -8377,7 +8583,8 @@ ${examples}
             const inserted = db.prepare(`INSERT INTO personnel_audits
               (user_id, week_start, score, recommendation, comment, criteria_json, created_by)
               VALUES (?, ?, ?, ?, ?, ?, ?)`)
-              .run(target.id, weekStart, score, decision, comment, JSON.stringify(criteria), user.id);
+              .run(target.id, weekStart, score, decision, comment,
+                JSON.stringify({ ...normalizedCriteria, metrics }), user.id);
             const auditId = Number(inserted.lastInsertRowid);
             recordPersonnelAuditEvent(db, {
               auditId,
@@ -8401,23 +8608,15 @@ ${examples}
             throw new HttpError(403, "Запускать кадровый аудит может только руководство.");
           }
           const weekStart = personnelAuditWeekStart();
-          const members = db.prepare(`SELECT id, role,
-              (SELECT COUNT(*) FROM documents d WHERE d.user_id = users.id
-                AND d.forum_status = 'approved' AND d.created_at >= ?) AS documents,
-              (SELECT COUNT(*) FROM lawsuits l WHERE l.user_id = users.id
-                AND l.status != 'rejected' AND l.created_at >= ?) AS lawsuits,
-              (SELECT COUNT(*) FROM activity_reports ar WHERE ar.user_id = users.id
-                AND ar.report_type = 'call' AND ar.status = 'approved' AND ar.occurred_at >= ?) AS calls,
-              (SELECT COUNT(*) FROM reprimands r WHERE r.user_id = users.id
-                AND r.revoked_at IS NULL AND r.created_at >= ?) AS reprimands
-            FROM users WHERE status = 'active' AND role != ? ORDER BY id`)
-            .all(weekStart, weekStart, weekStart, weekStart, citizenRole);
+          const members = db.prepare(`SELECT id, role
+            FROM users WHERE status = 'active' AND role != ? ORDER BY id`).all(citizenRole);
           const upsertAudit = db.prepare(`INSERT INTO personnel_audits
-              (user_id, week_start, score, recommendation, created_by)
-            VALUES (?, ?, ?, ?, ?)
+              (user_id, week_start, score, recommendation, comment, criteria_json, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id, week_start) DO UPDATE SET
               score = excluded.score, recommendation = excluded.recommendation,
-              comment = '', criteria_json = '{}', created_by = excluded.created_by,
+              comment = excluded.comment, criteria_json = excluded.criteria_json,
+              created_by = excluded.created_by,
               reviewed_by = NULL, reviewed_at = NULL, status = 'pending',
               version = personnel_audits.version + 1, updated_at = CURRENT_TIMESTAMP
             WHERE personnel_audits.status != 'approved'
@@ -8430,9 +8629,13 @@ ${examples}
           db.exec("BEGIN IMMEDIATE");
           try {
             for (const member of members) {
-              const { score, recommendation } = personnelAuditScoreForRole(member.role, member);
+              const metrics = personnelAuditCountsForWeek(db, member.id, weekStart);
+              const criteria = normalizedPersonnelAuditCriteria();
+              const { score, recommendation } = personnelAuditScoreForRole(member.role, metrics, criteria);
+              const comment = "Промежуточный автоаудит текущей недели.";
               processed += upsertAudit.run(
-                member.id, weekStart, score, recommendation, user.id
+                member.id, weekStart, score, recommendation, comment,
+                JSON.stringify({ ...criteria, metrics }), user.id
               ).changes;
             }
             recordPersonnelAuditEvent(db, {
@@ -8500,8 +8703,8 @@ ${examples}
               if (audit.version !== selection.version) {
                 throw new HttpError(409, `Запись #${audit.id} уже изменена. Обновите список и повторите действие.`);
               }
-              if (audit.status !== "pending" || audit.week_start !== personnelAuditWeekStart()) {
-                skipped.push({ id: selection.id, reason: "Решение уже обработано или относится к другой неделе." });
+              if (audit.status !== "pending") {
+                skipped.push({ id: selection.id, reason: "Решение уже обработано." });
                 continue;
               }
               const changed = db.prepare(`UPDATE personnel_audits SET status = 'approved',
@@ -8547,9 +8750,6 @@ ${examples}
           if (targetRole && !canManagePersonnelTarget(user, targetRole)) {
             throw new HttpError(403, "Нельзя изменять решение сотрудника выше вашей должности.");
           }
-          if (audit.status !== "pending" || audit.week_start !== personnelAuditWeekStart()) {
-            throw new HttpError(409, "Это решение уже утверждено или относится к другой неделе.");
-          }
           const expectedVersion = Number(body.version);
           if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
             throw new HttpError(400, "Для сохранения решения нужна актуальная версия записи.");
@@ -8576,12 +8776,30 @@ ${examples}
                 criteria[name] < 1 || criteria[name] > 5)) {
             throw new HttpError(400, "Оцените все четыре критерия по шкале от 1 до 5.");
           }
+          const normalizedCriteria = normalizedPersonnelAuditCriteria(criteria);
+          const savedCriteria = parseStoredJson(audit.criteria_json || "{}", "критерии кадрового аудита");
+          const isClosedWeek = audit.week_start < personnelAuditWeekStart();
+          const metrics = isClosedWeek && savedCriteria.metrics
+            ? savedCriteria.metrics
+            : personnelAuditCountsForWeek(db, audit.user_id, audit.week_start);
+          const applyMissingReportPenalty = isClosedWeek;
+          const scoreResult = personnelAuditScoreForRole(
+            targetRole, metrics, normalizedCriteria, applyMissingReportPenalty
+          );
           db.exec("BEGIN IMMEDIATE");
           try {
-            const changed = db.prepare(`UPDATE personnel_audits SET recommendation = ?, comment = ?,
-                criteria_json = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP
-              WHERE id = ? AND version = ? AND status = 'pending'`)
-              .run(decision, comment, JSON.stringify(criteria), audit.id, expectedVersion);
+            const changed = db.prepare(`UPDATE personnel_audits SET recommendation = ?, score = ?, comment = ?,
+                criteria_json = ?, status = 'pending', reviewed_by = NULL, reviewed_at = NULL,
+                version = version + 1, updated_at = CURRENT_TIMESTAMP
+              WHERE id = ? AND version = ?`)
+              .run(decision, scoreResult.score, comment,
+                JSON.stringify({
+                  ...normalizedCriteria,
+                  metrics,
+                  missingReportTypes: scoreResult.missingReportTypes,
+                  ...(savedCriteria.finalizedWeek ? { finalizedWeek: savedCriteria.finalizedWeek } : {})
+                }),
+                audit.id, expectedVersion);
             if (changed.changes !== 1) {
               throw new HttpError(409, "Запись уже изменена другим руководителем. Обновите список.");
             }
@@ -8591,7 +8809,7 @@ ${examples}
               targetUserId: audit.user_id,
               eventType: "decision_edited",
               decision,
-              score: audit.score,
+              score: scoreResult.score,
               comment
             });
             db.exec("COMMIT");
@@ -8599,7 +8817,7 @@ ${examples}
             db.exec("ROLLBACK");
             throw error;
           }
-          return sendJson(res, 200, { ok: true, version: expectedVersion + 1 });
+          return sendJson(res, 200, { ok: true, version: expectedVersion + 1, score: scoreResult.score });
         }
 
         const personnelAuditApprovalRoute = pathname.match(/^\/api\/personnel-audits\/(\d+)\/approve$/);
@@ -8626,8 +8844,7 @@ ${examples}
           if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
             throw new HttpError(400, "Для утверждения нужна актуальная версия записи.");
           }
-          if (audit.version !== expectedVersion || audit.status !== "pending" ||
-              audit.week_start !== personnelAuditWeekStart()) {
+          if (audit.version !== expectedVersion || audit.status !== "pending") {
             throw new HttpError(409, "Решение изменено или уже обработано. Обновите список.");
           }
           db.exec("BEGIN IMMEDIATE");

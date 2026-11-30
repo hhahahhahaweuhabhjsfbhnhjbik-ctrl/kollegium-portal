@@ -7,7 +7,7 @@ import path from "node:path";
 import {
   applyGiveawayCommand, awardGiveawayPoints, createDiscordCitizenRequest, createInitialAdminAccount,
   createPortalServer as createPortalServerInstance,
-  initialAdminExists, issueDiscordInvite,
+  finalizePreviousPersonnelAuditWeek, initialAdminExists, issueDiscordInvite,
   isAssistantRequestAllowed, isAssistantRefusal, isCourtJurisdictionQuestion, isExplicitLawsuitRequest, isLikelyLegalQuestion, getCourtJurisdictionAnswer, parseGeneratedLawsuitDocument, runDiscordPortalAction, runDiscordPortalCommand, startPortal
 } from "./server.mjs";
 import {
@@ -544,10 +544,22 @@ test("personnel audit calculates scores, enforces reviewer permissions and keeps
   };
   db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
     .run("audit-manager-test", createHash(), "Руководитель аудита", "ГКА", "active");
-  db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
-    .run("audit-trainee-test", createHash(), "Стажёр аудита", "Стажер КА", "active");
+  const traineeUserId = Number(db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+    .run("audit-trainee-test", createHash(), "Стажёр аудита", "Стажер КА", "active").lastInsertRowid);
   db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
     .run("audit-deputy-test", createHash(), "Заместитель аудита", "ЗГКА", "active");
+  const reportTime = new Date().toISOString().slice(0, 19).replace("T", " ");
+  for (const [type, reference] of [
+    ["lawsuit", "Аудитный иск"],
+    ["call", "Аудитный вызов"],
+    ["bail", "Аудитный залог"],
+    ["prosecutor_complaint", "Аудитная жалоба"]
+  ]) {
+    db.prepare(`INSERT INTO activity_reports
+      (user_id, report_type, occurred_at, reference, details, status)
+      VALUES (?, ?, ?, ?, 'Тест кадровой статистики', 'approved')`)
+      .run(traineeUserId, type, reportTime, reference);
+  }
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   const manager = await createClient(baseUrl);
@@ -569,8 +581,12 @@ test("personnel audit calculates scores, enforces reviewer permissions and keeps
     const targetAudit = audits.find((item) => item.username === "audit-trainee-test");
     const ownAudit = audits.find((item) => item.username === "audit-manager-test");
     const leadershipAudit = audits.find((item) => item.username === "audit-deputy-test");
-    assert.equal(targetAudit.score, 30);
-    assert.equal(targetAudit.recommendation, "Выговор");
+    assert.equal(targetAudit.score, 63);
+    assert.equal(targetAudit.recommendation, "Оставить");
+    assert.equal(targetAudit.week_lawsuits, 1);
+    assert.equal(targetAudit.week_calls, 1);
+    assert.equal(targetAudit.week_bails, 1);
+    assert.equal(targetAudit.week_prosecutor_complaints, 1);
     assert.equal(targetAudit.audit_status, "pending");
     assert.equal(leadershipAudit.recommendation, "Оставить");
     assert.equal((await manager(`/api/personnel-audits/${leadershipAudit.audit_id}`, "PATCH", {
@@ -599,14 +615,17 @@ test("personnel audit calculates scores, enforces reviewer permissions and keeps
       .find((item) => Number(item.id) === manualTargetId);
     assert.equal(savedManualTarget.audit_status, "pending");
     assert.equal(savedManualTarget.recommendation, "Оставить");
-    assert.deepEqual(savedManualTarget.criteria, manualCriteria);
+    assert.deepEqual(Object.fromEntries(Object.entries(manualCriteria)
+      .map(([key]) => [key, savedManualTarget.criteria[key]])), manualCriteria);
+    assert.equal(savedManualTarget.score, 60);
     assert.equal((await manager("/api/personnel-audits/auto", "POST", {})).status, 200);
     const afterRepeatedAutoAudit = (await manager("/api/personnel-audits")).data.members
       .find((item) => Number(item.id) === manualTargetId);
     assert.equal(afterRepeatedAutoAudit.audit_status, "pending");
     assert.equal(afterRepeatedAutoAudit.recommendation, "Оставить");
     assert.equal(afterRepeatedAutoAudit.audit_comment, "Ручной аудит из карточки сотрудника.");
-    assert.deepEqual(afterRepeatedAutoAudit.criteria, manualCriteria);
+    assert.deepEqual(Object.fromEntries(Object.entries(manualCriteria)
+      .map(([key]) => [key, afterRepeatedAutoAudit.criteria[key]])), manualCriteria);
     Object.assign(targetAudit, (await manager("/api/personnel-audits")).data.members
       .find((item) => Number(item.id) === Number(targetAudit.id)));
     assert.equal((await trainee(`/api/personnel-audits/members/${manualTargetId}`, "POST", {
@@ -624,6 +643,18 @@ test("personnel audit calculates scores, enforces reviewer permissions and keeps
     assert.equal((await manager(`/api/personnel-audits/${manualDraft.data.id}/approve`, "POST", {
       version: manualDraft.data.version
     })).status, 200);
+    const approvedManualAudit = (await manager("/api/personnel-audits")).data.members
+      .find((item) => Number(item.id) === manualTargetId);
+    const revisedApprovedAudit = await manager(`/api/personnel-audits/${manualDraft.data.id}`, "PATCH", {
+      version: approvedManualAudit.audit_version,
+      decision: "К повышению",
+      comment: "Повторная проверка утверждённого решения.",
+      criteria: { discipline: 5, activity: 5, documents: 5, rpQuality: 5 }
+    });
+    assert.equal(revisedApprovedAudit.status, 200);
+    assert.equal(revisedApprovedAudit.data.score, 90);
+    assert.equal((await manager("/api/personnel-audits")).data.members
+      .find((item) => Number(item.id) === manualTargetId).audit_status, "pending");
 
     const vacation = await manager(`/api/members/${targetAudit.id}/vacation`, "PATCH", {
       until: "2099-01-02",
@@ -647,19 +678,21 @@ test("personnel audit calculates scores, enforces reviewer permissions and keeps
       audits: [{ id: targetAudit.audit_id, version: targetAudit.audit_version }]
     });
     assert.equal(batch.status, 200);
-    assert.equal(batch.data.approved.length, 0);
-    assert.match(batch.data.skipped[0].reason, /индивидуальное утверждение/);
+    assert.deepEqual(batch.data.approved, [targetAudit.audit_id]);
+    assert.equal(batch.data.skipped.length, 0);
 
     const criteria = { discipline: 4, activity: 3, documents: 5, rpQuality: 4 };
+    const approvedTargetAudit = (await manager("/api/personnel-audits")).data.members
+      .find((item) => Number(item.id) === Number(targetAudit.id));
     const edited = await manager(`/api/personnel-audits/${targetAudit.audit_id}`, "PATCH", {
-      version: targetAudit.audit_version,
+      version: approvedTargetAudit.audit_version,
       decision: "Оставить",
       comment: "Проверка журнала",
       criteria
     });
     assert.equal(edited.status, 200);
     assert.equal((await manager(`/api/personnel-audits/${targetAudit.audit_id}`, "PATCH", {
-      version: targetAudit.audit_version,
+      version: approvedTargetAudit.audit_version,
       decision: "Оставить",
       comment: "Устаревшая правка",
       criteria
@@ -677,6 +710,63 @@ test("personnel audit calculates scores, enforces reviewer permissions and keeps
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});
+
+test("personnel audit closes a week with missing-report penalties and reopens changed approvals", () => {
+  const server = createPortalServerInstance({ dbPath: ":memory:", cookieSecure: false });
+  const db = server.portalDb;
+  const passwordHash = "test-hash";
+  const managerId = Number(db.prepare(`INSERT INTO users
+    (username,password_hash,display_name,role,status)
+    VALUES ('weekly-audit-manager',?,'Руководитель недели','ГКА','active')`)
+    .run(passwordHash).lastInsertRowid);
+  const memberId = Number(db.prepare(`INSERT INTO users
+    (username,password_hash,display_name,role,status,member_since)
+    VALUES ('weekly-audit-member',?,'Сотрудник недели','Юрист','active','2020-01-01')`)
+    .run(passwordHash).lastInsertRowid);
+  for (const [type, reference] of [
+    ["lawsuit", "Иск за неделю"],
+    ["call", "Вызов за неделю"],
+    ["bail", "Залог за неделю"],
+    ["prosecutor_complaint", "Жалоба за неделю"]
+  ]) {
+    db.prepare(`INSERT INTO activity_reports
+      (user_id,report_type,occurred_at,reference,details,status)
+      VALUES (?,?,'2026-03-25 12:00:00',?,'Отчёт за неделю','approved')`)
+      .run(memberId, type, reference);
+  }
+  const auditId = Number(db.prepare(`INSERT INTO personnel_audits
+    (user_id,week_start,score,recommendation,status,criteria_json,created_by,reviewed_by,reviewed_at)
+    VALUES (?,'2026-03-23',50,'Оставить','approved',
+      '{"discipline":3,"activity":3,"documents":3,"rpQuality":3,"metrics":{}}',?,?,CURRENT_TIMESTAMP)`)
+    .run(memberId, managerId, managerId).lastInsertRowid);
+
+  try {
+    finalizePreviousPersonnelAuditWeek(db, "2026-03-29");
+    const beforeClose = db.prepare("SELECT status, score FROM personnel_audits WHERE id = ?").get(auditId);
+    assert.equal(beforeClose.status, "approved");
+    assert.equal(beforeClose.score, 50);
+
+    finalizePreviousPersonnelAuditWeek(db, "2026-03-30");
+    const finalized = db.prepare("SELECT * FROM personnel_audits WHERE id = ?").get(auditId);
+    assert.equal(finalized.score, 58);
+    assert.equal(finalized.recommendation, "Оставить");
+    assert.equal(finalized.status, "pending");
+    assert.equal(finalized.reviewed_by, null);
+    assert.equal(finalized.reviewed_at, null);
+    assert.match(finalized.comment, /нет отчётов — документы/);
+    const criteria = JSON.parse(finalized.criteria_json);
+    assert.equal(criteria.finalizedWeek, "2026-03-23");
+    assert.equal(criteria.metrics.lawsuits, 1);
+    assert.equal(criteria.metrics.calls, 1);
+    assert.equal(criteria.metrics.bails, 1);
+    assert.equal(criteria.metrics.prosecutorComplaints, 1);
+    finalizePreviousPersonnelAuditWeek(db, "2026-03-30");
+    assert.equal(db.prepare("SELECT version FROM personnel_audits WHERE id = ?").get(auditId).version, 2);
+  } finally {
+    server.closeAllConnections();
     db.close();
   }
 });
@@ -1224,6 +1314,11 @@ test("Discord portal commands require a linked active account and matching serve
     assert.match(isk, /Адвокат Discord/);
     assert.match(isk, /\+5 баллов в премию/);
     assert.equal(db.prepare("SELECT manual_lawsuits FROM users WHERE id = ?").get(attorneyId).manual_lawsuits, 1);
+    const profileAfterIsk = await runDiscordPortalCommand({
+      db, discordUserId: "23456789012345678", commandName: "profile",
+      memberRoleIds: ["attorney-role"], roleIds
+    });
+    assert.match(profileAfterIsk, /Исков всего: 4/);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const client = await createClient(`http://127.0.0.1:${server.address().port}`);
     await client("/api/auth/login", "POST", {

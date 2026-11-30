@@ -31,6 +31,7 @@ const memoItems = [
 const statusNames = {
   pending: "Ожидает рассмотрения",
   approved: "Одобрено",
+  expired: "Архив",
   rejected: "Отклонено",
   submitted: "Подано",
   in_review: "На рассмотрении",
@@ -72,6 +73,8 @@ let auditPage = 0;
 let auditGroup = "all";
 let auditSelectedIds = new Set();
 let auditDrawerUserId = null;
+let auditDrawerRecordId = null;
+let auditDrawerRecord = null;
 let auditDraft = null;
 let toastTimer = 0;
 let quizSession = null;
@@ -101,7 +104,11 @@ let memberProfileComplete = false;
 let photoViewerReturnFocus = null;
 let currentView = "dashboard";
 let auditMembers = [];
-let auditReprimandCounts = new Map();
+let auditFormula = null;
+let auditRecommendations = [];
+let auditRequiredReports = [];
+let auditHistoricalRecords = [];
+let auditCareerApplications = [];
 let promotionPracticeState = null;
 let promotionDecreeState = null;
 let promotionDecreeManualEntries = [];
@@ -460,8 +467,8 @@ function userInitials(name) {
     .map((part) => part.charAt(0).toLocaleUpperCase("ru-RU")).join("") || "—";
 }
 
-function renderUserAvatar(element, user) {
-  element.classList.add("holiday-avatar");
+function renderUserAvatar(element, user, { wreath = true } = {}) {
+  element.classList.toggle("holiday-avatar", wreath);
   const initials = userInitials(user.displayName);
   const avatarUrl = String(user.discordAvatarUrl || "");
   const isDiscordCdnUrl = /^https:\/\/cdn\.discordapp\.com\/(?:avatars\/\d+\/[\w-]+\.(?:png|gif|webp)|embed\/avatars\/\d+\.png)(?:\?size=\d{2,4})?$/.test(avatarUrl);
@@ -553,7 +560,7 @@ function applyRoleVisibility() {
   renderUserAvatar($("#user-avatar"), currentUser);
   $("#welcome-name").textContent = currentUser.displayName;
   $("#welcome-role").textContent = displayRole(currentUser);
-  renderUserAvatar($("#welcome-avatar"), currentUser);
+  renderUserAvatar($("#welcome-avatar"), currentUser, { wreath: false });
   $("#login-open").classList.add("hidden");
   $("#logout-button").classList.remove("hidden");
 
@@ -4139,7 +4146,7 @@ async function unlinkDiscord() {
   currentUser.discordUsername = "";
   currentUser.discordAvatarUrl = "";
   renderUserAvatar($("#user-avatar"), currentUser);
-  renderUserAvatar($("#welcome-avatar"), currentUser);
+  renderUserAvatar($("#welcome-avatar"), currentUser, { wreath: false });
   await loadDiscordSettings();
   notify(result.discordWarning
     ? `Discord отвязан. ${result.discordWarning}`
@@ -4188,20 +4195,20 @@ async function loadRating() {
 }
 
 async function loadAudit() {
-  const [auditData, reprimandData] = await Promise.all([
+  const [auditData, applicationData] = await Promise.all([
     api("/api/personnel-audits"),
-    api("/api/reprimands")
+    api("/api/applications?career=1")
   ]);
   const members = auditData.members || [];
-  const reprimands = reprimandData.reprimands || [];
   auditWeekStart = auditData.weekStart || "";
   auditEvents = auditData.events || [];
+  auditFormula = auditData.formula || {};
+  auditRecommendations = auditData.recommendations || [];
+  auditRequiredReports = auditData.requiredReports || [];
+  auditHistoricalRecords = auditData.historicalAudits || [];
+  auditCareerApplications = applicationData.applications || [];
   $("#audit-test-notifications").classList.toggle("hidden", currentUser.username !== "yyte");
   auditMembers = members;
-  auditReprimandCounts = new Map();
-  reprimands.filter((item) => !item.revoked_at).forEach((item) => auditReprimandCounts.set(
-    Number(item.user_id), (auditReprimandCounts.get(Number(item.user_id)) || 0) + 1
-  ));
   $("#reprimand-member").innerHTML = `<option value="">Выберите сотрудника</option>${members
     .filter((member) => member.status === "active" && member.role !== "Гражданин" &&
       Number(member.id) !== Number(currentUser.id) &&
@@ -4215,8 +4222,49 @@ async function loadAudit() {
     closeAuditDrawer();
   }
   renderAuditMembers();
+  renderAuditPendingApplications();
+  renderAuditHistory();
   renderAuditEvents();
-  if (auditDrawerUserId !== null) openAuditDrawer(auditDrawerUserId);
+  if (auditDrawerUserId !== null) openAuditDrawer(auditDrawerUserId, auditDrawerRecordId);
+}
+
+function auditPendingCareerApplications() {
+  return auditCareerApplications.filter((application) =>
+    application.status === "pending" &&
+    (application.promotion_data?.practiceSubmittedAt || application.interview_status === "ready"));
+}
+
+function renderAuditPendingApplications() {
+  const container = $("#audit-pending-applications");
+  if (!container) return;
+  const pendingOnly = $("#audit-pending-review").checked;
+  container.classList.toggle("hidden", !pendingOnly);
+  if (!pendingOnly) return;
+  const applications = auditPendingCareerApplications();
+  renderAppeals(applications, {
+    target: container,
+    includeAppeals: false,
+    careerHeading: "Заявки на повышение, ожидающие решения",
+    emptyMessage: "Нет заявок на повышение, ожидающих решения."
+  });
+}
+
+function renderAuditHistory() {
+  const container = $("#audit-history-list");
+  if (!container) return;
+  container.innerHTML = auditHistoricalRecords.length
+    ? auditHistoricalRecords.map((record) => `<article class="audit-history-entry">
+        <div>
+          <strong>${escapeHtml(record.display_name)} · ${escapeHtml(record.role)}</strong>
+          <span class="text-muted">Неделя с ${escapeHtml(record.week_start)} · ${Number(record.score)}%</span>
+        </div>
+        <div class="audit-history-entry-actions">
+          ${statusBadge(record.audit_status)}
+          <button class="btn" type="button" data-action="audit-open-history"
+            data-id="${Number(record.audit_id)}">Открыть и изменить</button>
+        </div>
+      </article>`).join("")
+    : emptyState("Архивных аудитов пока нет.");
 }
 
 function renderAuditMembers() {
@@ -4224,6 +4272,8 @@ function renderAuditMembers() {
   const statusLabels = { active: "Активен", pending: "Ожидает одобрения", suspended: "Приостановлен" };
   const needsReview = $("#audit-needs-review").checked;
   const pendingOnly = $("#audit-pending-review").checked;
+  const pendingCareerUserIds = new Set(auditPendingCareerApplications()
+    .map((application) => Number(application.user_id)));
   const now = Date.now();
   const matchesGroup = (member) => {
     if (auditGroup === "leadership") return ["ГКА", "ЗГКА"].includes(member.role);
@@ -4251,7 +4301,8 @@ function renderAuditMembers() {
     member.vacation_until ? `отпуск до ${member.vacation_until}` : ""
   ].join(" ").toLocaleLowerCase("ru").includes(search) &&
     matchesGroup(member) && matchesAuditAge(member) &&
-    (!pendingOnly || member.audit_status === "pending"));
+    (!pendingOnly || member.audit_status === "pending" || member.status === "pending" ||
+      pendingCareerUserIds.has(Number(member.id))));
   const roleOrder = { "Губернатор": 0, "ГКА": 1, "ЗГКА": 2, "Ст.Адвокат": 3, "Адвокат": 4, "Юрист": 5, "Стажер КА": 6 };
   const sortBy = $("#audit-sort").value;
   members.sort((left, right) => {
@@ -4285,14 +4336,17 @@ function renderAuditMembers() {
         <td>${escapeHtml(displayRole(member))}<br>${member.vacation_until
           ? `<span class="audit-vacation-badge">Отпуск до ${escapeHtml(displayDate(member.vacation_until))}</span>`
           : statusBadge(member.status)}</td>
-        <td>${["ГКА", "ЗГКА"].includes(member.role) ? "—" : auditReprimandCounts.get(Number(member.id)) || 0}</td>
+        <td>${["ГКА", "ЗГКА"].includes(member.role) ? "—" : Number(member.week_reprimands || 0)}</td>
         <td>${Number(member.week_documents || 0)}</td>
         <td>${Number(member.week_lawsuits || 0)}</td>
-        <td class="audit-score-cell"><strong>${score}</strong><div class="audit-score-track" style="--audit-score:${score}%"><span></span></div></td>
+        <td>${Number(member.week_calls || 0)}</td>
+        <td>${Number(member.week_bails || 0)}</td>
+        <td>${Number(member.week_prosecutor_complaints || 0)}</td>
+        <td class="audit-score-cell"><strong>${score}%</strong><div class="audit-score-track" style="--audit-score:${score}%"><span></span></div></td>
         <td><span class="audit-recommendation" data-decision="${escapeHtml(member.recommendation)}">${escapeHtml(member.recommendation)}</span>
           ${member.audit_status === "approved" ? `<br><small class="text-muted">Утверждено</small>` : ""}</td>
     </tr>`;
-  }).join("") : `<tr><td colspan="8">${emptyState(auditMembers.length
+  }).join("") : `<tr><td colspan="11">${emptyState(auditMembers.length
     ? "Нет сотрудников по выбранным фильтрам."
     : "Состав коллегии пуст.")}</td></tr>`;
 }
@@ -4328,10 +4382,46 @@ function renderAuditEvents() {
     : emptyState("Записи появятся после запуска автоаудита или сохранения решения.");
 }
 
-function openAuditDrawer(userId) {
-  const member = auditMembers.find((item) => Number(item.id) === Number(userId));
-  if (!member) return;
+function calculatePersonnelAuditScore(member, criteria) {
+  const metrics = member.audit_metrics || {
+    documents: member.week_documents,
+    lawsuits: member.week_lawsuits,
+    calls: member.week_calls,
+    bails: member.week_bails,
+    prosecutorComplaints: member.week_prosecutor_complaints,
+    reprimands: member.week_reprimands
+  };
+  const formula = auditFormula || {};
+  const manualAdjustment = ["discipline", "activity", "documents", "rpQuality"]
+    .reduce((total, key) => total + ((Number(criteria[key]) || 3) - 3) * Number(formula.manualCriterion || 0), 0);
+  const missingReports = member.week_start && member.week_start < auditWeekStart
+    ? auditRequiredReports.filter(({ key }) => Number(metrics[key] || 0) === 0)
+    : [];
+  const rawScore = Number(formula.base || 50) +
+    Number(metrics.documents || 0) * Number(formula.document || 0) +
+    Number(metrics.lawsuits || 0) * Number(formula.lawsuit || 0) +
+    Number(metrics.calls || 0) * Number(formula.call || 0) +
+    Number(metrics.bails || 0) * Number(formula.bail || 0) +
+    Number(metrics.prosecutorComplaints || 0) * Number(formula.prosecutorComplaint || 0) -
+    Number(metrics.reprimands || 0) * Number(formula.reprimand || 0) +
+    manualAdjustment - missingReports.length * Number(formula.missingReport || 0);
+  const score = Math.max(0, Math.min(100, Math.round(rawScore)));
+  let recommendation = auditRecommendations.find((item) => score >= Number(item.minimum))?.decision || "Уволить";
+  if (["ГКА", "ЗГКА"].includes(member.role) &&
+      ["Предупреждение", "Выговор", "Уволить"].includes(recommendation)) recommendation = "Оставить";
+  return { score, recommendation, missingReports };
+}
+
+function openAuditDrawer(userId, auditId = null) {
+  const currentMember = auditMembers.find((item) => Number(item.id) === Number(userId));
+  if (!currentMember) return;
+  const historicalRecord = auditId
+    ? auditHistoricalRecords.find((item) => Number(item.audit_id) === Number(auditId))
+    : null;
+  const member = historicalRecord ? { ...currentMember, ...historicalRecord } : currentMember;
   auditDrawerUserId = Number(member.id);
+  auditDrawerRecordId = historicalRecord ? Number(historicalRecord.audit_id) : null;
+  auditDrawerRecord = member;
   const protectedLeadership = ["ГКА", "ЗГКА"].includes(member.role);
   auditDraft = {
     decision: protectedLeadership && ["Предупреждение", "Выговор", "Уволить"].includes(member.recommendation)
@@ -4354,13 +4444,14 @@ function openAuditDrawer(userId) {
 }
 
 function renderAuditDrawer(member) {
-  const score = Math.max(0, Math.min(100, Number(member.score) || 0));
+  const calculated = calculatePersonnelAuditScore(member, auditDraft.criteria);
+  const score = calculated.score;
   const auditId = Number(member.audit_id) || 0;
   const hasAudit = auditId > 0;
   const approved = member.audit_status === "approved";
   const isSelf = Number(member.id) === Number(currentUser.id);
-  const canEditDecision = !approved && !isSelf &&
-    (hasAudit ? member.audit_status === "pending" : member.status === "active");
+  const canEditDecision = !isSelf &&
+    (hasAudit ? ["pending", "approved", "expired"].includes(member.audit_status) : member.status === "active");
   const protectedLeadership = ["ГКА", "ЗГКА"].includes(member.role);
   const canManageAccount = managerRoles.includes(currentUser.role) &&
     (member.role !== "ГКА" || currentUser.role === "ГКА" || currentUser.hasFullGkaAccess);
@@ -4386,12 +4477,23 @@ function renderAuditDrawer(member) {
         ${canEditDecision ? "" : "disabled"}>${value}</button>`).join("")}
     </div>
   </div>`).join("");
-  const scoreHistoryLabel = member.last_audit_at
+  const scoreHistoryLabel = member.week_start
+    ? `Аудит за неделю с ${escapeHtml(member.week_start)}${member.last_audit_at
+      ? ` · последний аудит ${escapeHtml(member.last_audit_at)}` : ""}`
+    : member.last_audit_at
     ? `Последний аудит: ${escapeHtml(member.last_audit_at)}`
     : "Аудит ранее не проводился";
+  const metrics = member.audit_metrics || {
+    documents: member.week_documents,
+    lawsuits: member.week_lawsuits,
+    calls: member.week_calls,
+    bails: member.week_bails,
+    prosecutorComplaints: member.week_prosecutor_complaints,
+    reprimands: member.week_reprimands
+  };
   $("#audit-drawer-content").innerHTML = `
     <header class="audit-drawer-header">
-      <div class="audit-score-ring" style="--audit-score:${score}%"><strong>${score}</strong></div>
+      <div class="audit-score-ring" style="--audit-score:${score}%"><strong>${score}%</strong></div>
       <div>
         <h3 id="audit-drawer-title">${escapeHtml(member.display_name)}</h3>
         <p class="audit-drawer-meta">#${Number(member.id)} · ${escapeHtml(member.username)} · ${escapeHtml(displayRole(member))}</p>
@@ -4399,14 +4501,30 @@ function renderAuditDrawer(member) {
       </div>
     </header>
     <div class="audit-drawer-stats" aria-label="Показатели недели">
-      <div><strong>${Number(member.week_documents || 0)}</strong><small>ДОКУМЕНТЫ</small></div>
-      <div><strong>${Number(member.week_lawsuits || 0)}</strong><small>ИСКИ</small></div>
-      <div><strong>${Number(member.week_calls || 0)}</strong><small>ВЫЗОВЫ</small></div>
-      <div><strong>${protectedLeadership ? "—" : Number(member.week_reprimands || 0)}</strong><small>ВЫГОВОРЫ</small></div>
+      <div><strong>${Number(metrics.documents || 0)}</strong><small>ДОКУМЕНТЫ</small></div>
+      <div><strong>${Number(metrics.lawsuits || 0)}</strong><small>ИСКИ</small></div>
+      <div><strong>${Number(metrics.calls || 0)}</strong><small>ВЫЗОВЫ</small></div>
+      <div><strong>${Number(metrics.bails || 0)}</strong><small>ЗАЛОГИ</small></div>
+      <div><strong>${Number(metrics.prosecutorComplaints || 0)}</strong><small>ЖАЛОБЫ</small></div>
+      <div><strong>${protectedLeadership ? "—" : Number(metrics.reprimands || 0)}</strong><small>ВЫГОВОРЫ</small></div>
     </div>
+    <section class="audit-drawer-section audit-lifetime-stats">
+      <h4>Статистика за всё время</h4>
+      <div class="audit-drawer-stats">
+        <div><strong>${Number(member.total_documents || 0)}</strong><small>ДОКУМЕНТЫ</small></div>
+        <div><strong>${Number(member.total_lawsuits || 0)}</strong><small>ИСКИ</small></div>
+        <div><strong>${Number(member.total_calls || 0)}</strong><small>ВЫЗОВЫ</small></div>
+        <div><strong>${Number(member.total_bails || 0)}</strong><small>ЗАЛОГИ</small></div>
+        <div><strong>${Number(member.total_prosecutor_complaints || 0)}</strong><small>ЖАЛОБЫ</small></div>
+        <div><strong>${Number(member.total_reprimands || 0)}</strong><small>ВЫГОВОРЫ</small></div>
+      </div>
+    </section>
     <div class="audit-drawer-score-track" style="--audit-score:${score}%"><span></span></div>
     <section class="audit-drawer-section">
-      <h4>Рекомендованное решение: <span class="audit-recommendation" data-decision="${escapeHtml(member.recommendation)}">${escapeHtml(member.recommendation)}</span></h4>
+      <h4>Рекомендованное решение: <span class="audit-recommendation" data-decision="${escapeHtml(calculated.recommendation)}">${escapeHtml(calculated.recommendation)}</span></h4>
+      ${calculated.missingReports.length
+        ? `<p class="text-muted">Снижение за отсутствующие отчёты: ${escapeHtml(calculated.missingReports.map(({ label }) => label).join(", "))} (−${calculated.missingReports.length * Number(auditFormula.missingReport || 0)}%).</p>`
+        : ""}
       <div class="audit-decision-options" role="group" aria-label="Выберите решение">
         ${recommendations.map((decision) => `<button class="audit-decision-button${auditDraft.decision === decision ? " is-selected" : ""}"
           type="button" data-action="audit-set-decision" data-decision="${decision}"
@@ -4420,13 +4538,14 @@ function renderAuditDrawer(member) {
         ? `<p class="text-muted">Сохранение создаст решение этой недели и внесёт его в журнал аудита.</p>`
         : ""}
       <div class="audit-drawer-actions">
-        ${approved ? `<span class="audit-stamp">РЕШЕНИЕ УТВЕРЖДЕНО</span>`
+        ${approved ? `<span class="audit-stamp">РЕШЕНИЕ УТВЕРЖДЕНО</span>` : ""}
+        ${canEditDecision ? `<button class="btn" type="button" data-action="save-personnel-audit" data-id="${auditId}">Сохранить</button>
+          <button class="btn btn-gold" type="button" data-action="approve-personnel-audit" data-id="${auditId}">Утвердить решение</button>`
           : isSelf ? `<p class="text-muted">Нельзя применять кадровое решение к самому себе.</p>`
-            : canEditDecision ? `<button class="btn" type="button" data-action="save-personnel-audit" data-id="${auditId}">Сохранить</button>
-              <button class="btn btn-gold" type="button" data-action="approve-personnel-audit" data-id="${auditId}">Утвердить решение</button>`
             : `<p class="text-muted">${hasAudit
-              ? "Это решение уже обработано и доступно только для просмотра."
+              ? "Это решение доступно только для просмотра."
               : "Создать кадровое решение можно только для активного сотрудника."}</p>`}
+        ${approved && canEditDecision ? `<p class="text-muted">Сохранение вернёт утверждённое решение на повторное утверждение.</p>` : ""}
       </div>
     </section>
     <section class="audit-drawer-section">
@@ -4486,11 +4605,13 @@ function closeAuditDrawer() {
   drawer.setAttribute("aria-hidden", "true");
   document.body.classList.remove("audit-drawer-open");
   auditDrawerUserId = null;
+  auditDrawerRecordId = null;
+  auditDrawerRecord = null;
   auditDraft = null;
 }
 
 async function savePersonnelAuditDraft() {
-  const member = auditMembers.find((item) => Number(item.id) === Number(auditDrawerUserId));
+  const member = auditDrawerRecord;
   if (!member || !auditDraft) throw new Error("Не удалось открыть выбранное кадровое решение.");
   if (!member.audit_id) {
     await createPersonnelAuditDraft(member);
@@ -4535,7 +4656,7 @@ async function createPersonnelAuditDraft(member) {
 }
 
 async function approvePersonnelAuditDecision() {
-  const member = auditMembers.find((item) => Number(item.id) === Number(auditDrawerUserId));
+  const member = auditDrawerRecord;
   if (!member || !auditDraft) throw new Error("Не удалось открыть выбранное кадровое решение.");
   if (Number(member.id) === Number(currentUser.id)) throw new Error("Нельзя применять кадровое решение к самому себе.");
   let auditId = Number(member.audit_id);
@@ -5325,6 +5446,10 @@ async function handleAction(button) {
   else if (action === "approve-personnel-audit") await approvePersonnelAuditDecision();
   else if (action === "save-personnel-audit") await savePersonnelAuditDraft();
   else if (action === "close-audit-drawer") closeAuditDrawer();
+  else if (action === "audit-open-history") {
+    const record = auditHistoricalRecords.find((item) => Number(item.audit_id) === Number(button.dataset.id));
+    if (record) openAuditDrawer(record.user_id, record.audit_id);
+  }
   else if (action === "audit-filter-group") {
     auditGroup = button.dataset.group;
     auditPage = 0;
@@ -5342,14 +5467,12 @@ async function handleAction(button) {
   else if (action === "audit-set-decision") {
     if (!auditDraft) return;
     auditDraft.decision = button.dataset.decision;
-    const member = auditMembers.find((item) => Number(item.id) === Number(auditDrawerUserId));
-    if (member) renderAuditDrawer(member);
+    if (auditDrawerRecord) renderAuditDrawer(auditDrawerRecord);
   }
   else if (action === "audit-set-criterion") {
     if (!auditDraft) return;
     auditDraft.criteria[button.dataset.criterion] = Number(button.dataset.value);
-    const member = auditMembers.find((item) => Number(item.id) === Number(auditDrawerUserId));
-    if (member) renderAuditDrawer(member);
+    if (auditDrawerRecord) renderAuditDrawer(auditDrawerRecord);
   }
   else if (action === "view-document") await viewDocument(button.dataset.id);
   else if (action === "lawsuit-history") await viewLawsuitHistory(button.dataset.id);
@@ -5518,6 +5641,7 @@ document.addEventListener("change", (event) => {
   if (event.target.closest("#audit-needs-review, #audit-pending-review")) {
     auditPage = 0;
     renderAuditMembers();
+    renderAuditPendingApplications();
     return;
   }
   const manualMember = event.target.closest("#promotion-decree-manual-user");

@@ -152,22 +152,19 @@ body {
   pointer-events: none;
 }
 
-#user-avatar.holiday-avatar,
-#welcome-avatar.holiday-avatar {
+#user-avatar.holiday-avatar {
   position: relative;
   isolation: isolate;
   overflow: visible;
 }
 
-#user-avatar.holiday-avatar > img,
-#welcome-avatar.holiday-avatar > img {
+#user-avatar.holiday-avatar > img {
   position: relative;
   z-index: 1;
   border-radius: inherit;
 }
 
-#user-avatar.holiday-avatar::after,
-#welcome-avatar.holiday-avatar::after {
+#user-avatar.holiday-avatar::after {
   position: absolute;
   z-index: 2;
   inset: -9px;

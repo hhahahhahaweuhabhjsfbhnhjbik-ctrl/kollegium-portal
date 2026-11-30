@@ -111,6 +111,7 @@ const responses = {
   "/api/activity-reports/101": { ok: true, status: "approved" },
   "/api/auth/logout": { ok: true },
   "/api/applications": { applications: [] },
+  "/api/applications-career": { applications: [] },
   "/api/trainee-path": {
     currentStage: 1,
     videoConfigured: false,
@@ -190,6 +191,31 @@ const responses = {
   },
   "/api/personnel-audits": {
     weekStart: "2026-01-12",
+    formula: {
+      base: 50,
+      document: 3.2,
+      lawsuit: 7,
+      call: 1.5,
+      bail: 2,
+      prosecutorComplaint: 2,
+      reprimand: 18,
+      manualCriterion: 5,
+      missingReport: 5
+    },
+    recommendations: [
+      { minimum: 85, decision: "К повышению" },
+      { minimum: 50, decision: "Оставить" },
+      { minimum: 30, decision: "Предупреждение" },
+      { minimum: 15, decision: "Выговор" },
+      { minimum: 0, decision: "Уволить" }
+    ],
+    requiredReports: [
+      { key: "documents", label: "документы" },
+      { key: "lawsuits", label: "иски" },
+      { key: "calls", label: "вызовы" },
+      { key: "bails", label: "залоги" },
+      { key: "prosecutorComplaints", label: "жалобы в прокуратуру" }
+    ],
     members: [{
       id: 2,
       display_name: "Новый сотрудник",
@@ -199,9 +225,17 @@ const responses = {
       week_documents: 0,
       week_lawsuits: 0,
       week_calls: 0,
+      week_bails: 0,
+      week_prosecutor_complaints: 0,
       week_reprimands: 0,
-      score: 30,
-      recommendation: "Выговор",
+      total_documents: 0,
+      total_lawsuits: 0,
+      total_calls: 0,
+      total_bails: 0,
+      total_prosecutor_complaints: 0,
+      total_reprimands: 0,
+      score: 50,
+      recommendation: "Оставить",
       audit_id: 205,
       audit_status: "pending",
       audit_version: 1,
@@ -209,7 +243,8 @@ const responses = {
       criteria: { discipline: 3, activity: 3, documents: 3, rpQuality: 3 },
       last_audit_at: null
     }],
-    events: []
+    events: [],
+    historicalAudits: []
   },
   "/api/photozot": {
     photos: [
@@ -382,6 +417,9 @@ window.fetch = async (input, options = {}) => {
     activityReportBodies.push(JSON.parse(options.body));
   }
   let payload = responses[url.pathname];
+  if (url.pathname === "/api/applications" && url.searchParams.get("career") === "1") {
+    payload = responses["/api/applications-career"];
+  }
   if (url.pathname === "/api/ai-assistant" && method === "POST") {
     payload = await new Promise((resolve) => { resolveAiAssistantResponse = resolve; });
   } else if (url.pathname === "/api/rp-practice/completions") {
@@ -452,6 +490,9 @@ check(document.querySelector("#active-user-name")?.textContent === user.displayN
 check(document.querySelector("#user-avatar img")?.getAttribute("src") === user.discordAvatarUrl &&
   document.querySelector("#welcome-avatar img")?.getAttribute("src") === user.discordAvatarUrl,
 "Discord-аватар должен отображаться в шапке и приветственном блоке.");
+check(document.querySelector("#user-avatar")?.classList.contains("holiday-avatar") &&
+  !document.querySelector("#welcome-avatar")?.classList.contains("holiday-avatar"),
+"Венок должен оставаться только у аватара в шапке, а не в приветственной карточке.");
 check(document.querySelector("#welcome-calls")?.textContent === "7", "Подтверждённые вызовы профиля не загрузились.");
 check(document.querySelector("#network-notice")?.open &&
   Boolean(window.localStorage.getItem(`portal-network-notice:${user.id}`)),
@@ -592,6 +633,23 @@ check(document.querySelector('[data-view="awards"] .nav-label')?.textContent.tri
   document.querySelector("#member-profile-position")?.readOnly &&
   document.querySelector("#member-profile-position")?.value === "ГКА",
 "Профиль должен показывать должность из роли аккаунта без ручного выбора.");
+responses["/api/applications-career"].applications = [{
+  id: 401,
+  type: "exam",
+  stage_role: "Юрист",
+  requested_role: "Адвокат",
+  status: "pending",
+  user_id: 2,
+  display_name: "Новый сотрудник",
+  career_path_type: "lawyer-interview",
+  interview_status: "ready",
+  career_requirements_complete: true,
+  promotion_data: { practiceSubmittedAt: "2026-01-12 12:00:00" },
+  promotion_practice: [],
+  general_rp_practice_cases: [],
+  general_rp_practice_required_count: 18,
+  general_rp_practice_completed_count: 18
+}];
 await window.navigate("audit");
 const auditSearch = document.querySelector("#audit-search");
 auditSearch.value = "pending";
@@ -609,6 +667,14 @@ check(document.querySelector("#audit-member-count")?.textContent.includes("0 и�
 "Поиск кадрового аудита должен сообщать, если совпадений нет.");
 auditSearch.value = "";
 auditSearch.dispatchEvent(new window.Event("input", { bubbles: true }));
+const pendingAuditFilter = document.querySelector("#audit-pending-review");
+pendingAuditFilter.checked = true;
+pendingAuditFilter.dispatchEvent(new window.Event("change", { bubbles: true }));
+check(document.querySelector("#audit-pending-applications")?.textContent.includes("Заявки на повышение") &&
+  !document.querySelector("#audit-pending-applications")?.classList.contains("hidden"),
+"Фильтр ожидания должен показывать заявки на повышение вместе с ожидающими решения сотрудниками.");
+pendingAuditFilter.checked = false;
+pendingAuditFilter.dispatchEvent(new window.Event("change", { bubbles: true }));
 await window.navigate("giveaway");
 check(requested.includes("GET /api/giveaway") &&
   document.querySelector("#giveaway-ranking")?.textContent.includes("Елена Петрова") &&
@@ -905,6 +971,12 @@ check(approveButton?.textContent.trim() === "Одобрить" && approveButton.
 check(document.querySelectorAll("#audit-drawer .audit-criterion-button").length === 20 &&
   document.querySelector("#audit-drawer .audit-criterion-button.is-selected")?.textContent === "3",
 "Панель кадрового аудита должна давать руководству четыре шкалы корректировки критериев 1–5.");
+document.querySelector('#audit-drawer [data-action="audit-set-criterion"][data-criterion="discipline"][data-value="4"]')
+  ?.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+check(document.querySelector("#audit-drawer .audit-score-ring strong")?.textContent === "55%",
+"Изменение ручного критерия должно сразу пересчитывать отображаемый процент.");
+document.querySelector('#audit-drawer [data-action="audit-set-criterion"][data-criterion="discipline"][data-value="3"]')
+  ?.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
 await window.closeAuditDrawer();
 Object.assign(responses["/api/personnel-audits"].members[0], {
   status: "active",

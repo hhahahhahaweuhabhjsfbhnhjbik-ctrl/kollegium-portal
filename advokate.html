@@ -1132,6 +1132,8 @@
                 </select>
               </label>
             </div>
+            <section id="audit-pending-applications" class="audit-pending-applications hidden"
+              aria-label="Заявки на повышение, ожидающие решения"></section>
             <div id="audit-bulk-toolbar" class="audit-bulk-toolbar hidden">
               <span id="audit-selected-count" class="text-muted">Выбрано: 0</span>
               <button class="btn btn-gold" type="button" data-action="approve-personnel-audits">Утвердить выбранные</button>
@@ -1146,6 +1148,9 @@
                     <th>Выговоры</th>
                     <th>Документы</th>
                     <th>Иски</th>
+                    <th>Вызовы</th>
+                    <th>Залоги</th>
+                    <th>Жалобы</th>
                     <th>Баллы недели</th>
                     <th>Решение</th>
                   </tr>
@@ -1161,6 +1166,10 @@
             <section class="audit-event-log" aria-labelledby="audit-event-log-title">
               <h3 id="audit-event-log-title">Журнал кадрового аудита</h3>
               <div id="audit-event-list" class="audit-event-list"></div>
+            </section>
+            <section class="audit-event-log" aria-labelledby="audit-history-title">
+              <h3 id="audit-history-title">История и прошлые недели</h3>
+              <div id="audit-history-list" class="audit-history-list"></div>
             </section>
           </div>
           <div id="audit-drawer" class="audit-drawer hidden" aria-hidden="true">
