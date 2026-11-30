@@ -8,7 +8,7 @@ import {
   applyGiveawayCommand, awardGiveawayPoints, createDiscordCitizenRequest, createInitialAdminAccount,
   createPortalServer as createPortalServerInstance,
   finalizePreviousPersonnelAuditWeek, initialAdminExists, issueDiscordInvite,
-  isAssistantRequestAllowed, isAssistantRefusal, isCourtJurisdictionQuestion, isExplicitLawsuitRequest, isLikelyLegalQuestion, getCourtJurisdictionAnswer, parseGeneratedLawsuitDocument, runDiscordPortalAction, runDiscordPortalCommand, startPortal
+  isAssistantRequestAllowed, isAssistantRefusal, isCourtJurisdictionQuestion, isExplicitLawsuitRequest, isLikelyLegalQuestion, getCourtJurisdictionAnswer, parseGeneratedLawsuitDocument, recoverApprovedGiveawayReportsForDate, runDiscordPortalAction, runDiscordPortalCommand, startPortal
 } from "./server.mjs";
 import {
   canControlService, parseIskCommand, parsePointCommand, parseTechCommand, parseWarnCommand
@@ -970,6 +970,44 @@ test("Discord point command parses a personnel audit ID and positive point amoun
   assert.equal(parsePointCommand("!point #31 3 extra"), null);
 });
 
+test("giveaway recovery adds approved reports for a date once using standard report weights", () => {
+  const server = createPortalServer({ dbPath: ":memory:", cookieSecure: false });
+  const db = server.portalDb;
+  const userId = Number(db.prepare(`INSERT INTO users
+    (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)`)
+    .run("giveaway-recovery", "test-hash", "Премиальный участник", "Адвокат", "active").lastInsertRowid);
+  const insertReport = db.prepare(`INSERT INTO activity_reports
+    (user_id,report_type,occurred_at,reference,details,status,lawyer_trip_claimed,lawyer_trip_status)
+    VALUES (?,?,?,?,?,?,?,?)`);
+  const addReport = (type, occurredAt, reference, status = "approved", tripClaimed = 0, tripStatus = "none") =>
+    Number(insertReport.run(userId, type, occurredAt, reference, "", status, tripClaimed, tripStatus).lastInsertRowid);
+  const existingCall = addReport("call", "2026-11-30", "CALL-ALREADY-CREDITED");
+  addReport("call", "2026-11-30", "CALL-RECOVERED");
+  addReport("call", "2026-11-30", "CALL-TRIP-RECOVERED", "approved", 1, "approved");
+  addReport("bail", "2026-11-30", "BAIL-RECOVERED");
+  addReport("call", "2026-11-29", "CALL-OTHER-DATE");
+  addReport("bail", "2026-11-30", "BAIL-PENDING", "pending");
+  addReport("lawsuit", "2026-11-30", "LAWSUIT-NOT-A-PREMIUM-REPORT");
+  db.prepare(`INSERT INTO giveaway_report_eligibility (report_id,campaign_epoch,week_start)
+    VALUES (?,1,'2026-11-30')`).run(existingCall);
+  db.prepare(`INSERT INTO giveaway_point_entries
+    (report_id,user_id,report_type,points,campaign_epoch,week_start)
+    VALUES (?,?,'call',1,1,'2026-11-30')`).run(existingCall, userId);
+
+  try {
+    const firstRecovery = recoverApprovedGiveawayReportsForDate(db, "2026-11-30");
+    assert.deepEqual(firstRecovery, { reports: 3, points: 5, weekStart: "2026-11-30" });
+    assert.deepEqual(recoverApprovedGiveawayReportsForDate(db, "2026-11-30"), {
+      reports: 0, points: 0, weekStart: "2026-11-30"
+    });
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM giveaway_point_entries").get().count, 4);
+    assert.equal(db.prepare("SELECT SUM(points) AS points FROM giveaway_point_entries").get().points, 6);
+  } finally {
+    server.closeAllConnections();
+    db.close();
+  }
+});
+
 test("giveaway management is website-only, role-protected, and preserves configured prizes", async () => {
   const server = createPortalServer({ dbPath: ":memory:", cookieSecure: false });
   const db = server.portalDb;
@@ -1250,6 +1288,49 @@ test("desktop server serves the portal and shuts down cleanly", async () => {
     assert.equal((await fetch(`http://127.0.0.1:${portal.port}/`)).status, 200);
   } finally {
     await portal.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("server startup restores approved November 30 premium reports only once", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "portal-giveaway-recovery-"));
+  const dbPath = path.join(directory, "portal.sqlite");
+  const seedServer = createPortalServer({ dbPath, cookieSecure: false });
+  const seedDb = seedServer.portalDb;
+  const password = "RecoveryTestPassword!23";
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+  });
+  const passwordHash = `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`;
+  seedDb.prepare(`INSERT INTO users (username,password_hash,display_name,role,status)
+    VALUES (?,?,?,?,?)`).run("giveaway-recovery-startup", passwordHash, "Премиальный участник", "Адвокат", "active");
+  const userId = Number(seedDb.prepare("SELECT id FROM users WHERE username = ?")
+    .get("giveaway-recovery-startup").id);
+  seedDb.prepare(`INSERT INTO activity_reports
+    (user_id,report_type,occurred_at,reference,details,status)
+    VALUES (?,'call','2026-11-30','CALL-RECOVERED','', 'approved')`).run(userId);
+  seedDb.close();
+
+  let portal;
+  try {
+    portal = await startPortal({ dbPath, host: "127.0.0.1", port: 0, startBot: false });
+    const entries = portal.server.portalDb.prepare("SELECT user_id,points,week_start FROM giveaway_point_entries")
+      .all().map((entry) => ({ ...entry }));
+    assert.deepEqual(entries, [{ user_id: userId, points: 1, week_start: "2026-11-30" }]);
+    const client = await createClient(`http://127.0.0.1:${portal.port}`);
+    assert.equal((await client("/api/auth/login", "POST", {
+      username: "giveaway-recovery-startup", password
+    })).status, 200);
+    const giveaway = (await client("/api/giveaway")).data;
+    assert.equal(giveaway.totalPoints, 1);
+    assert.equal(giveaway.standings.find((member) => member.userId === userId)?.points, 1);
+    await portal.close();
+    portal = null;
+    portal = await startPortal({ dbPath, host: "127.0.0.1", port: 0, startBot: false });
+    assert.equal(portal.server.portalDb.prepare("SELECT COUNT(*) AS count FROM giveaway_point_entries").get().count, 1);
+  } finally {
+    if (portal) await portal.close();
     await rm(directory, { recursive: true, force: true });
   }
 });

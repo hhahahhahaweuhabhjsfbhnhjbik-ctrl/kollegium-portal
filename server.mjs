@@ -2465,6 +2465,83 @@ function backfillCurrentWeekGiveawayReports(db, state, week) {
   }
 }
 
+export function recoverApprovedGiveawayReportsForDate(db, reportDate) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(reportDate))) {
+    throw new Error("Дата восстановления должна быть в формате ГГГГ-ММ-ДД.");
+  }
+  const date = new Date(`${reportDate}T12:00:00.000Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== reportDate) {
+    throw new Error("Укажите корректную дату восстановления.");
+  }
+  const nextDate = new Date(date);
+  nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+  const dateEnd = nextDate.toISOString().slice(0, 10);
+  const week = getGiveawayWeekWindow(date);
+  const state = db.prepare("SELECT campaign_epoch FROM giveaway_state WHERE id = 1").get();
+  if (!state) throw new Error("Состояние премиального конкурса не найдено.");
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const pointsBefore = Number(db.prepare(`SELECT COALESCE(SUM(entry.points), 0) AS points
+      FROM giveaway_point_entries entry
+      JOIN activity_reports report ON report.id = entry.report_id
+      WHERE entry.campaign_epoch = ? AND entry.week_start = ?
+        AND report.occurred_at >= ? AND report.occurred_at < ?`)
+      .get(state.campaign_epoch, week.start, reportDate, dateEnd).points);
+    db.prepare(`INSERT OR IGNORE INTO giveaway_report_eligibility (report_id,campaign_epoch,week_start)
+      SELECT report.id, ?, ? FROM activity_reports report
+      WHERE report.status = 'approved' AND report.report_type IN ('call','bail')
+        AND report.occurred_at >= ? AND report.occurred_at < ?
+        AND NOT EXISTS (
+          SELECT 1 FROM giveaway_report_eligibility eligibility
+          WHERE eligibility.report_id = report.id
+        )`)
+      .run(state.campaign_epoch, week.start, reportDate, dateEnd);
+    const pointEntries = db.prepare(`INSERT OR IGNORE INTO giveaway_point_entries
+      (report_id,user_id,report_type,points,campaign_epoch,week_start)
+      SELECT report.id,report.user_id,report.report_type,
+        CASE report.report_type
+          WHEN 'call' THEN ? + CASE WHEN report.lawyer_trip_status = 'approved' THEN 1 ELSE 0 END
+          WHEN 'bail' THEN ?
+        END, ?, ?
+      FROM activity_reports report
+      JOIN giveaway_report_eligibility eligibility ON eligibility.report_id = report.id
+      WHERE report.status = 'approved' AND report.report_type IN ('call','bail')
+        AND report.occurred_at >= ? AND report.occurred_at < ?
+        AND eligibility.campaign_epoch = ? AND eligibility.week_start = ?`)
+      .run(giveawayPointsPerReport.call, giveawayPointsPerReport.bail,
+        state.campaign_epoch, week.start, reportDate, dateEnd, state.campaign_epoch, week.start);
+    const pointsAfter = Number(db.prepare(`SELECT COALESCE(SUM(entry.points), 0) AS points
+      FROM giveaway_point_entries entry
+      JOIN activity_reports report ON report.id = entry.report_id
+      WHERE entry.campaign_epoch = ? AND entry.week_start = ?
+        AND report.occurred_at >= ? AND report.occurred_at < ?`)
+      .get(state.campaign_epoch, week.start, reportDate, dateEnd).points);
+    db.exec("COMMIT");
+    return {
+      reports: Number(pointEntries.changes),
+      points: pointsAfter - pointsBefore,
+      weekStart: week.start
+    };
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function runGiveawayReportRecoveryMigration(db) {
+  const reportDate = "2026-11-30";
+  const migrationKey = `giveaway_report_recovery:${reportDate}:v1`;
+  if (db.prepare("SELECT 1 FROM portal_settings WHERE key = ?").get(migrationKey)) return;
+
+  const recovered = recoverApprovedGiveawayReportsForDate(db, reportDate);
+  db.prepare("INSERT OR IGNORE INTO portal_settings (key,value) VALUES (?,?)")
+    .run(migrationKey, JSON.stringify(recovered));
+  if (recovered.points > 0) {
+    console.info(`Премиальные отчёты за ${reportDate}: ${recovered.reports} записей, начислено ${recovered.points} баллов.`);
+  }
+}
+
 function getGiveawayLeaderboard(db) {
   const state = db.prepare("SELECT enabled, campaign_epoch, prize_amount, finished, updated_at FROM giveaway_state WHERE id = 1").get();
   const week = getGiveawayWeekWindow();
@@ -10889,6 +10966,7 @@ export async function startPortal(options = {}) {
   let discordCloseCaseChannel = async () => null;
   let server;
   try {
+    runGiveawayReportRecoveryMigration(db);
     server = createPortalServer({
       db,
       discordClientId: options.discordClientId,
