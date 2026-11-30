@@ -386,6 +386,38 @@ body.audit-drawer-open {
   font-size: 13px;
 }
 
+.audit-personal-details dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.audit-personal-field {
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-body);
+}
+
+.audit-personal-field dt {
+  margin-bottom: 4px;
+  color: var(--text-muted);
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.audit-personal-field dd {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.audit-personal-field a {
+  color: var(--accent-gold);
+}
+
 .audit-lifetime-stats {
   gap: 8px;
 }
@@ -535,6 +567,10 @@ body.audit-drawer-open {
 
   .audit-drawer-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .audit-personal-details dl {
+    grid-template-columns: 1fr;
   }
 
   .audit-drawer-header {

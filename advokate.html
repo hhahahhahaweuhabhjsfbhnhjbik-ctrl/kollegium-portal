@@ -903,8 +903,8 @@
           <div class="card">
             <h2 style="font-size: 18px; font-weight: 800; margin-bottom: 16px;">Профиль</h2>
             <div id="member-profile-notice" class="member-profile-notice hidden" role="status">
-              <strong>Заполните обязательные данные профиля</strong>
-              <p>Пока данные не заполнены и не сохранены, отправлять отчёты нельзя. Их можно изменить в любой момент.</p>
+              <strong>Заполните данные профиля для отправки отчётов</strong>
+              <p>Нужны имя персонажа, паспорт, телефон и ссылка на форум. Почта Discord необязательна.</p>
             </div>
             <form id="member-profile-form" class="member-profile-form">
               <label>Полное имя персонажа
@@ -921,11 +921,6 @@
               <label>Телефон
                 <input class="input" id="member-profile-phone" name="phone" type="tel"
                   minlength="7" maxlength="30" autocomplete="tel" required>
-              </label>
-              <label>Почта Discord
-                <input class="input" id="member-profile-discord-email" name="discordEmail" type="email"
-                  maxlength="254" pattern="[A-Za-z0-9._%+-]+@sa\.com" title="Используйте адрес, оканчивающийся на @sa.com"
-                  autocomplete="email" required>
               </label>
               <label>Профиль на форуме
                 <input class="input" id="member-profile-forum-url" name="forumProfileUrl" type="url"

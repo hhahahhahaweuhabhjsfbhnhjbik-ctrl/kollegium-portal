@@ -19,6 +19,18 @@ import { rpPracticeCases } from "./web/js/data/rp-practice.js";
 
 const createPortalServer = (options = {}) => createPortalServerInstance(options);
 
+async function completeTraineeProfile(client) {
+  return client("/api/profile", "PATCH", {
+    memberProfile: {
+      characterFullName: "Стажёр Тестовый",
+      passportNumber: "TRAINEE-123",
+      position: "Стажер КА",
+      phone: "+1 (555) 123-4567",
+      forumProfileUrl: "https://forum.gta5rp.com/members/trainee.123/"
+    }
+  });
+}
+
 async function completeTraineeLearningStages(client) {
   const correctAnswers = new Map([
     ["В чём главное отличие состава преступления от самого преступления как реального события?",
@@ -36,6 +48,8 @@ async function completeTraineeLearningStages(client) {
   assert.equal(initial.status, 200);
   assert.equal(initial.data.currentStage, 1);
   assert.equal((await client("/api/trainee-path/quiz/start", "POST", {})).status, 409);
+  assert.equal((await completeTraineeProfile(client)).data.memberProfileComplete, true);
+  assert.equal((await client("/api/trainee-path")).data.currentStage, 2);
 
   assert.equal((await client("/api/trainee-path/video/start", "POST", {})).status, 200);
   await new Promise((resolve) => setTimeout(resolve, 1100));
@@ -99,6 +113,12 @@ test("trainee learning API gates every stage and rejects video skipping", async 
     assert.equal((await trainee("/api/trainee-path/promotion", "POST", {})).status, 409);
     assert.equal((await trainee("/api/applications")).status, 403);
 
+    assert.equal((await trainee("/api/trainee-path/video/start", "POST", {})).status, 409);
+    const savedProfile = await completeTraineeProfile(trainee);
+    assert.equal(savedProfile.status, 200);
+    assert.equal(savedProfile.data.memberProfileComplete, true);
+    assert.equal(savedProfile.data.memberProfile.discordEmail, "");
+    assert.equal((await trainee("/api/trainee-path")).data.currentStage, 2);
     assert.equal((await trainee("/api/trainee-path/video/start", "POST", {})).status, 200);
     const skipped = await trainee("/api/trainee-path/video/heartbeat", "POST", {
       currentTime: 20, playing: true
@@ -129,7 +149,7 @@ test("trainee learning API gates every stage and rejects video skipping", async 
       video_last_position_seconds = 27, video_heartbeat_at = ? WHERE user_id = ?`)
       .run(Date.now(), traineeUserId);
     assert.equal((await trainee("/api/trainee-path/video/complete", "POST", {})).data.completed, true);
-    assert.equal((await trainee("/api/trainee-path")).data.currentStage, 2);
+    assert.equal((await trainee("/api/trainee-path")).data.currentStage, 3);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -162,6 +182,8 @@ test("bundled trainee lecture streams authenticated byte ranges", async () => {
     const progress = await trainee("/api/trainee-path");
     assert.equal(progress.data.videoConfigured, true);
     assert.equal(progress.data.videoDurationSeconds, 181.5);
+    assert.equal((await trainee("/api/trainee-path/video")).status, 409);
+    await completeTraineeProfile(trainee);
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/trainee-path/video`, {
       headers: { cookie: trainee.cookie(), range: "bytes=0-63" }
     });
@@ -546,6 +568,17 @@ test("personnel audit calculates scores, enforces reviewer permissions and keeps
     .run("audit-manager-test", createHash(), "Руководитель аудита", "ГКА", "active");
   const traineeUserId = Number(db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
     .run("audit-trainee-test", createHash(), "Стажёр аудита", "Стажер КА", "active").lastInsertRowid);
+  db.prepare(`UPDATE users SET character_full_name = ?, passport_number = ?, phone_number = ?,
+      discord_username = ?, discord_email = ?, forum_profile_url = ? WHERE id = ?`)
+    .run("Профильный персонаж", "PROFILE-123", "+1 (555) 765-4321",
+      "linked.discord", "profile@sa.com", "https://forum.gta5rp.com/members/profile.123/", traineeUserId);
+  db.prepare(`INSERT INTO applications
+    (user_id,type,details,passport_id,promotion_data_json,status,reviewed_at)
+    VALUES (?,'employment','Заявка на вступление','ADMISSION-456',?,'approved',CURRENT_TIMESTAMP)`)
+    .run(traineeUserId, JSON.stringify({
+      gtaName: "Персонаж из заявки",
+      discordUsername: "admission.discord"
+    }));
   db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
     .run("audit-deputy-test", createHash(), "Заместитель аудита", "ЗГКА", "active");
   const reportTime = new Date().toISOString().slice(0, 19).replace("T", " ");
@@ -587,6 +620,11 @@ test("personnel audit calculates scores, enforces reviewer permissions and keeps
     assert.equal(targetAudit.week_calls, 1);
     assert.equal(targetAudit.week_bails, 1);
     assert.equal(targetAudit.week_prosecutor_complaints, 1);
+    assert.equal(targetAudit.admission_character_name, "Персонаж из заявки");
+    assert.equal(targetAudit.admission_passport_id, "ADMISSION-456");
+    assert.equal(targetAudit.admission_discord_username, "admission.discord");
+    assert.equal(targetAudit.profile_phone_number, "+1 (555) 765-4321");
+    assert.equal(targetAudit.profile_forum_url, "https://forum.gta5rp.com/members/profile.123/");
     assert.equal(targetAudit.audit_status, "pending");
     assert.equal(leadershipAudit.recommendation, "Оставить");
     assert.equal((await manager(`/api/personnel-audits/${leadershipAudit.audit_id}`, "PATCH", {
@@ -1573,6 +1611,12 @@ test("staff accounts require approval and trainees stay gated until promotion", 
     const employed = await citizen("/api/auth/me");
     assert.equal(employed.data.user.role, "Стажер КА");
     assert.equal(employed.data.user.status, "active");
+    const employedProfile = await citizen("/api/profile");
+    assert.equal(employedProfile.status, 200);
+    assert.equal(employedProfile.data.profile.character_full_name, "Alex Morgan");
+    assert.equal(employedProfile.data.profile.passport_number, "54321");
+    assert.equal(employedProfile.data.profile.discord_username, "yyte");
+    assert.equal(employedProfile.data.memberProfileComplete, false);
 
     const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64");
     const reprimand = await admin("/api/reprimands", "POST", {
@@ -1657,6 +1701,8 @@ test("staff accounts require approval and trainees stay gated until promotion", 
     assert.equal(wreath.status, 200);
     assert.equal(wreath.contentType, "image/png");
   } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
     db.close();
   }
 });
@@ -4868,7 +4914,6 @@ test("promotion applications send structured Discord embeds without notifying ev
           passportNumber: "TEST-12345",
           position: "Адвокат",
           phone: "+1 (555) 123-4567",
-          discordEmail: "tester@sa.com",
           forumProfileUrl: linked.data.forumProfileUrl
         }
       });

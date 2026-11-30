@@ -1222,6 +1222,14 @@ check(document.querySelectorAll('[data-action="review-career-promotion"]').lengt
 "Полная заявка должна показывать все выполненные условия и действия для рассмотрения.");
 const traineePathExample = {
   currentStage: 1,
+  memberProfileComplete: false,
+  memberProfile: {
+    characterFullName: "",
+    passportNumber: "",
+    position: "Стажер КА",
+    phone: "",
+    forumProfileUrl: ""
+  },
   videoConfigured: false,
   videoDurationSeconds: 0,
   videoPositionSeconds: 0,
@@ -1243,11 +1251,23 @@ const traineePathExample = {
 };
 window.renderTraineeLearningPath(traineePathExample);
 check(document.querySelectorAll(".trainee-step:not(:disabled)").length === 1 &&
-  document.querySelector(".trainee-video-placeholder")?.textContent.includes("Видео-лекция ещё не загружена"),
-"До загрузки видео стажёру доступен только первый этап и показана причина ожидания.");
-window.renderTraineeLearningPath({
+  document.querySelector("#trainee-profile-form") &&
+  !document.querySelector("#trainee-video"),
+"Стажёр должен сначала заполнить профиль, и только после этого открывается видео.");
+const traineeProfileCompleteExample = {
   ...traineePathExample,
-  currentStage: 1,
+  memberProfileComplete: true,
+  memberProfile: {
+    characterFullName: "Стажёр",
+    passportNumber: "TEST-123",
+    position: "Стажер КА",
+    phone: "+1 (555) 123-4567",
+    forumProfileUrl: "https://forum.gta5rp.com/members/trainee.123/"
+  }
+};
+window.renderTraineeLearningPath({
+  ...traineeProfileCompleteExample,
+  currentStage: 2,
   videoConfigured: true,
   videoDurationSeconds: 120,
   videoPositionSeconds: 0,
@@ -1260,41 +1280,41 @@ check(!document.querySelector("#trainee-video")?.hasAttribute("controls") &&
   document.querySelector("#trainee-video-complete")?.disabled,
 "Видео без полосы перемотки должно иметь отмотку и управление звуком, а подтверждение — быть закрыто до просмотра.");
 window.renderTraineeLearningPath({
-  ...traineePathExample,
-  currentStage: 1,
+  ...traineeProfileCompleteExample,
+  currentStage: 2,
   videoConfigured: true,
   videoDurationSeconds: 120,
   videoPositionSeconds: 108,
   videoEligibleToComplete: true
 });
 check(!document.querySelector("#trainee-video-complete")?.disabled &&
-  document.querySelector('.trainee-step[data-stage="2"]')?.disabled,
+  document.querySelector('.trainee-step[data-stage="3"]')?.disabled,
 "После 90% просмотра появляется ручное подтверждение, но этап вопросов не открывается автоматически.");
 window.renderTraineeLearningPath({
-  ...traineePathExample,
-  currentStage: 2,
+  ...traineeProfileCompleteExample,
+  currentStage: 3,
   videoConfigured: true,
   videoDurationSeconds: 120,
   videoCompleted: true
 });
-check(!document.querySelector('.trainee-step[data-stage="2"]')?.disabled &&
-  document.querySelector('.trainee-step[data-stage="3"]')?.disabled,
+check(!document.querySelector('.trainee-step[data-stage="3"]')?.disabled &&
+  document.querySelector('.trainee-step[data-stage="4"]')?.disabled,
 "Этап вопросов открывается только после просмотра видео, а тесты остаются закрыты.");
 window.renderTraineeLearningPath({
-  ...traineePathExample,
-  currentStage: 3,
+  ...traineeProfileCompleteExample,
+  currentStage: 4,
   videoConfigured: true,
   videoDurationSeconds: 120,
   videoCompleted: true,
   quizPassed: true
 });
-check(!document.querySelector('.trainee-step[data-stage="3"]')?.disabled &&
-  document.querySelector('.trainee-step[data-stage="4"]')?.disabled &&
+check(!document.querySelector('.trainee-step[data-stage="4"]')?.disabled &&
+  document.querySelector('.trainee-step[data-stage="5"]')?.disabled &&
   window.viewIsAllowed("tests"),
 "Тесты доступны после зачёта видео-викторины, IC-кейс закрыт до сдачи трёх кодексов.");
 window.renderTraineeLearningPath({
-  ...traineePathExample,
-  currentStage: 4,
+  ...traineeProfileCompleteExample,
+  currentStage: 5,
   videoConfigured: true,
   videoDurationSeconds: 120,
   videoCompleted: true,
@@ -1304,13 +1324,13 @@ window.renderTraineeLearningPath({
   caseUnlocked: true,
   case: { title: "Учебный кейс", description: "Описание.", decisions: ["Решение 1", "Решение 2"] }
 });
-check(!document.querySelector('.trainee-step[data-stage="4"]')?.disabled &&
-  document.querySelector('.trainee-step[data-stage="5"]')?.disabled &&
+check(!document.querySelector('.trainee-step[data-stage="5"]')?.disabled &&
+  document.querySelector('.trainee-step[data-stage="6"]')?.disabled &&
   !document.querySelector("#trainee-case-conclusion"),
 "Заявка на повышение остаётся закрытой, пока наставник не примет кейс.");
 window.renderTraineeLearningPath({
-  ...traineePathExample,
-  currentStage: 5,
+  ...traineeProfileCompleteExample,
+  currentStage: 6,
   videoConfigured: true,
   videoDurationSeconds: 120,
   videoCompleted: true,
@@ -1321,7 +1341,7 @@ window.renderTraineeLearningPath({
   caseStatus: "accepted",
   case: { title: "Учебный кейс", description: "Описание.", decisions: ["Решение 1", "Решение 2"] }
 });
-check(!document.querySelector('.trainee-step[data-stage="5"]')?.disabled &&
+check(!document.querySelector('.trainee-step[data-stage="6"]')?.disabled &&
   Boolean(document.querySelector('[data-action="submit-trainee-promotion"]')),
 "Заявка на повышение открывается только после принятого наставником IC-кейса.");
 window.renderTraineeCaseQueue([{

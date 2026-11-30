@@ -1977,7 +1977,6 @@ function isRequiredMemberProfileComplete(profile) {
     profile.passport_number?.trim() &&
     String(profile.role || profile.member_position || "").trim() &&
     profile.phone_number?.trim() &&
-    /^[A-Z0-9._%+-]+@sa\.com$/i.test(profile.discord_email || "") &&
     profile.forum_profile_url?.trim());
 }
 
@@ -4525,12 +4524,19 @@ export function createPortalServer(options = {}) {
         if (user.role === "Стажер КА") {
           const traineePathRoute = pathname === "/api/trainee-path" ||
             pathname.startsWith("/api/trainee-path/");
+          const memberProfileRoute = pathname === "/api/profile" &&
+            ["GET", "PATCH"].includes(req.method);
           const examRoute = pathname === "/api/exams/law-progress" ||
             pathname === "/api/exams/current" &&
               careerLawExamSubjects.includes(requestUrl.searchParams.get("subject")) ||
             pathname === "/api/exams" && req.method === "POST";
-          if (!traineePathRoute && !examRoute) {
+          if (!traineePathRoute && !memberProfileRoute && !examRoute) {
             throw new HttpError(403, "Стажёру доступен только маршрут обучения. Остальные разделы откроются после повышения до юриста.");
+          }
+          if (!user.memberProfileComplete &&
+              (traineePathRoute || examRoute) &&
+              !(pathname === "/api/trainee-path" && req.method === "GET")) {
+            throw new HttpError(409, "Сначала заполните обязательные данные профиля.");
           }
         }
 
@@ -5516,13 +5522,23 @@ ${examples}
           const state = getTraineeLearningState(
             db, user.id, traineeVideoConfigured, traineeVideoDurationSeconds
           );
-          const currentStage = !state.videoCompleted ? 1
-            : !state.quizPassed ? 2
-              : !state.allExamsPassed ? 3
-                : state.progress.case_status !== "accepted" ? 4
-                  : 5;
+          const currentStage = !user.memberProfileComplete ? 1
+            : !state.videoCompleted ? 2
+              : !state.quizPassed ? 3
+                : !state.allExamsPassed ? 4
+                  : state.progress.case_status !== "accepted" ? 5
+                    : 6;
           return sendJson(res, 200, {
             currentStage,
+            memberProfileComplete: user.memberProfileComplete,
+            memberProfile: {
+              characterFullName: user.character_full_name || "",
+              passportNumber: user.passport_number || "",
+              position: user.role,
+              phone: user.phone_number || "",
+              forumProfileUrl: user.forum_profile_url || "",
+              discordUsername: user.discord_username || ""
+            },
             videoConfigured: state.videoConfigured,
             videoDurationSeconds: state.videoDurationSeconds,
             videoPositionSeconds: Number(state.progress.video_position_seconds),
@@ -7322,7 +7338,15 @@ ${examples}
             if (applicant?.role !== citizenRole || applicant.status !== "active") {
               throw new HttpError(409, "Заявка на вступление больше не соответствует активному аккаунту гражданина.");
             }
-            db.prepare("UPDATE users SET role = 'Стажер КА', status = 'active' WHERE id = ?").run(item.user_id);
+            const admissionData = parseStoredJson(item.promotion_data_json || "{}", "заявка на вступление");
+            db.prepare(`UPDATE users SET role = 'Стажер КА', status = 'active',
+                character_full_name = CASE WHEN trim(character_full_name) = '' THEN ? ELSE character_full_name END,
+                passport_number = CASE WHEN trim(passport_number) = '' THEN ? ELSE passport_number END,
+                member_position = 'Стажер КА',
+                discord_username = CASE WHEN trim(discord_username) = '' THEN ? ELSE discord_username END
+              WHERE id = ?`)
+              .run(admissionData.gtaName || "", item.passport_id || "",
+                admissionData.discordUsername || "", item.user_id);
             getTraineeLearningProgress(db, item.user_id);
             recordEmploymentEvent(db, {
               userId: item.user_id, actorId: user.id, fromRole: applicant.role, toRole: "Стажер КА",
@@ -8151,9 +8175,11 @@ ${examples}
           const phoneNumber = hasMemberProfileUpdate
             ? String(memberProfileInput.phone || "").trim()
             : "";
-          const discordEmail = hasMemberProfileUpdate
+          const hasDiscordEmailUpdate = hasMemberProfileUpdate &&
+            Object.hasOwn(memberProfileInput, "discordEmail");
+          const discordEmail = hasDiscordEmailUpdate
             ? String(memberProfileInput.discordEmail || "").trim()
-            : "";
+            : null;
           if (hasMemberProfileUpdate) {
             const phoneDigits = phoneNumber.replace(/\D/g, "").length;
             if (characterFullName.length < 3 || characterFullName.length > 100 ||
@@ -8161,9 +8187,10 @@ ${examples}
                 passportNumber.length < 2 || passportNumber.length > 32 ||
                 /[\u0000-\u001f\u007f]/.test(passportNumber) ||
                 !/^[+\d().\-\s]{7,30}$/.test(phoneNumber) || phoneDigits < 7 || phoneDigits > 15 ||
-                !/^[A-Z0-9._%+-]+@sa\.com$/i.test(discordEmail) ||
+                (discordEmail !== null && discordEmail !== "" &&
+                  !/^[A-Z0-9._%+-]+@sa\.com$/i.test(discordEmail)) ||
                 !forumProfileUrl) {
-              throw new HttpError(400, "Заполните ФИО, паспорт, телефон, Discord-почту @sa.com и ссылку на профиль форума.");
+              throw new HttpError(400, "Заполните имя персонажа, паспорт, телефон и ссылку на профиль форума. Для Discord-почты используйте адрес @sa.com.");
             }
           }
           const profileBio = typeof body.profileBio === "string"
@@ -8188,8 +8215,12 @@ ${examples}
           const values = [];
           if (hasMemberProfileUpdate) {
             updates.push("character_full_name = ?", "passport_number = ?", "member_position = ?",
-              "phone_number = ?", "discord_email = ?");
-            values.push(characterFullName, passportNumber, memberPosition, phoneNumber, discordEmail);
+              "phone_number = ?");
+            values.push(characterFullName, passportNumber, memberPosition, phoneNumber);
+            if (hasDiscordEmailUpdate) {
+              updates.push("discord_email = ?");
+              values.push(discordEmail);
+            }
           }
           if (forumProfileUrl !== null && forumProfileUrl !== user.forum_profile_url) {
             updates.push("forum_profile_url = ?", "forum_profile_verified_at = NULL", "forum_profile_verified_by = NULL");
@@ -8412,7 +8443,18 @@ ${examples}
           const weekEnd = shiftPersonnelAuditWeek(weekStart, 7);
           const members = db.prepare(`SELECT users.id, users.username, users.display_name, users.email,
               users.role, users.status, users.vacation_until, users.created_at, users.reattest_due, users.last_login,
-              users.member_since, users.version AS member_version,
+              users.member_since, users.version AS member_version, users.discord_username,
+              users.character_full_name AS profile_character_name,
+              users.passport_number AS profile_passport_number,
+              users.phone_number AS profile_phone_number,
+              users.discord_email AS profile_discord_email,
+              users.forum_profile_url AS profile_forum_url,
+              (SELECT a.passport_id FROM applications a WHERE a.user_id = users.id
+                AND a.type = 'employment' AND a.status = 'approved'
+                ORDER BY COALESCE(a.reviewed_at, a.created_at) DESC, a.id DESC LIMIT 1) AS admission_passport_id,
+              (SELECT a.promotion_data_json FROM applications a WHERE a.user_id = users.id
+                AND a.type = 'employment' AND a.status = 'approved'
+                ORDER BY COALESCE(a.reviewed_at, a.created_at) DESC, a.id DESC LIMIT 1) AS admission_data_json,
               (SELECT COUNT(*) FROM documents d WHERE d.user_id = users.id
                 AND d.forum_status != 'rejected' AND d.created_at >= ? AND d.created_at < ?) AS week_documents,
               (SELECT COUNT(*) FROM lawsuits l WHERE l.user_id = users.id
@@ -8471,6 +8513,7 @@ ${examples}
             )
             .map((member) => {
               const criteria = parseStoredJson(member.criteria_json || "{}", "критерии кадрового аудита");
+              const admissionData = parseStoredJson(member.admission_data_json || "{}", "заявка на вступление");
               const metrics = {
                 documents: member.week_documents,
                 lawsuits: member.week_lawsuits,
@@ -8486,6 +8529,9 @@ ${examples}
                   ? Number(member.saved_score)
                   : computed.score,
                 audit_metrics: metrics,
+                admission_character_name: admissionData.gtaName || "",
+                admission_discord_username: admissionData.discordUsername || "",
+                admission_passport_id: member.admission_passport_id || "",
                 recommendation: member.audit_id
                   ? member.saved_recommendation
                   : computed.recommendation,

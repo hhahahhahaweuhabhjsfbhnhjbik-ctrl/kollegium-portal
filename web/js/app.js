@@ -761,6 +761,7 @@ async function navigate(name) {
 }
 
 const traineePathSteps = [
+  "Данные сотрудника",
   "Видео-лекция",
   "Вопросы по видео",
   "Тесты УК, АК, ПК",
@@ -770,17 +771,20 @@ const traineePathSteps = [
 
 function traineeStepAvailable(stage, data) {
   if (stage === 1) return true;
-  if (stage === 2) return data.videoCompleted;
-  if (stage === 3) return data.quizPassed;
-  if (stage === 4) return data.videoCompleted && data.quizPassed && data.allExamsPassed;
-  return stage === 5 && data.caseStatus === "accepted";
+  if (!data.memberProfileComplete) return false;
+  if (stage === 2) return true;
+  if (stage === 3) return data.videoCompleted;
+  if (stage === 4) return data.quizPassed;
+  if (stage === 5) return data.videoCompleted && data.quizPassed && data.allExamsPassed;
+  return stage === 6 && data.caseStatus === "accepted";
 }
 
 function traineeStepComplete(stage, data) {
-  if (stage === 1) return data.videoCompleted;
-  if (stage === 2) return data.quizPassed;
-  if (stage === 3) return data.allExamsPassed;
-  if (stage === 4) return data.caseStatus === "accepted";
+  if (stage === 1) return Boolean(data.memberProfileComplete);
+  if (stage === 2) return data.videoCompleted;
+  if (stage === 3) return data.quizPassed;
+  if (stage === 4) return data.allExamsPassed;
+  if (stage === 5) return data.caseStatus === "accepted";
   return data.applicationStatus === "approved";
 }
 
@@ -902,29 +906,61 @@ function traineeCasePanel(data) {
 
 function traineeStageContent(stage, data) {
   if (stage === 1) {
+    const profile = data.memberProfile || {};
     return `<header class="trainee-stage-heading">
-        <span class="trainee-stage-kicker">ЭТАП 1 · ВИДЕО</span>
+        <span class="trainee-stage-kicker">ЭТАП 1 · ДАННЫЕ</span>
+        <h2>Заполните данные сотрудника</h2>
+        <p>Перед началом обучения укажите имя персонажа, паспорт, телефон и профиль на форуме. Имя и паспорт из заявки на вступление уже подставлены.</p>
+      </header>
+      <form id="trainee-profile-form" class="member-profile-form">
+        <label>Полное имя персонажа
+          <input class="input" id="trainee-profile-name" type="text" minlength="3" maxlength="100"
+            autocomplete="name" required value="${escapeHtml(profile.characterFullName || "")}">
+        </label>
+        <label>Номер паспорта
+          <input class="input" id="trainee-profile-passport" type="text" minlength="2" maxlength="32"
+            autocomplete="off" required value="${escapeHtml(profile.passportNumber || "")}">
+        </label>
+        <label>Должность на сайте
+          <input class="input" type="text" readonly aria-readonly="true" value="${escapeHtml(profile.position || currentUser.role)}">
+        </label>
+        <label>Телефон
+          <input class="input" id="trainee-profile-phone" type="tel" minlength="7" maxlength="30"
+            autocomplete="tel" required value="${escapeHtml(profile.phone || "")}">
+        </label>
+        <label>Профиль на форуме
+          <input class="input" id="trainee-profile-forum-url" type="url" maxlength="500"
+            placeholder="https://forum.gta5rp.com/members/..." required
+            value="${escapeHtml(profile.forumProfileUrl || "")}">
+        </label>
+        <p class="text-muted">Почта Discord не требуется. Эти данные можно изменить позже в профиле.</p>
+        <button class="btn btn-gold" type="button" data-action="save-trainee-profile">Сохранить и продолжить</button>
+      </form>`;
+  }
+  if (stage === 2) {
+    return `<header class="trainee-stage-heading">
+        <span class="trainee-stage-kicker">ЭТАП 2 · ВИДЕО</span>
         <h2>Видео-лекция: основы работы адвоката</h2>
         <p>Смотрите видео последовательно. Вперёд перемотать нельзя; можно отмотать назад на 15 секунд. После просмотра подтвердите его кнопкой.</p>
       </header>
       <div class="trainee-video-frame">${traineeVideoPanel(data)}</div>
       <div class="trainee-stage-actions">
-        <button class="btn btn-gold" type="button" data-action="open-trainee-stage" data-stage="2"
+        <button class="btn btn-gold" type="button" data-action="open-trainee-stage" data-stage="3"
           ${data.videoCompleted ? "" : "disabled"}>К вопросам по видео</button>
         ${data.videoCompleted ? `<span class="trainee-success">Просмотр засчитан</span>` : ""}
       </div>`;
   }
-  if (stage === 2) {
+  if (stage === 3) {
     return `<header class="trainee-stage-heading">
-        <span class="trainee-stage-kicker">ЭТАП 2 · ПРОВЕРКА ЗНАНИЙ</span>
+        <span class="trainee-stage-kicker">ЭТАП 3 · ПРОВЕРКА ЗНАНИЙ</span>
         <h2>Вопросы по видео</h2>
         <p>Порядок вопросов и вариантов ответов меняется при каждой попытке. Для зачёта нужно ответить верно минимум на 4 из 5.</p>
       </header>${traineeQuizPanel()}`;
   }
-  if (stage === 3) {
+  if (stage === 4) {
     const labels = { uk: "УК", ak: "АК", pk: "ПК" };
     return `<header class="trainee-stage-heading">
-        <span class="trainee-stage-kicker">ЭТАП 3 · ТЕСТЫ</span>
+        <span class="trainee-stage-kicker">ЭТАП 4 · ТЕСТЫ</span>
         <h2>Тесты УК, АК, ПК</h2>
         <p>Используются действующие тесты портала. Для зачёта по каждому тесту требуется не менее 70%.</p>
       </header>
@@ -936,15 +972,15 @@ function traineeStageContent(stage, data) {
         <button class="btn btn-gold" type="button" data-action="open-trainee-tests">Перейти к тестам</button>
       </div>`;
   }
-  if (stage === 4) {
+  if (stage === 5) {
     return `<header class="trainee-stage-heading">
-        <span class="trainee-stage-kicker">ЭТАП 4 · IC-КЕЙС</span>
+        <span class="trainee-stage-kicker">ЭТАП 5 · IC-КЕЙС</span>
         <h2>Разбор ситуации с наставником</h2>
         <p>Выберите решение по кейсу. Наставник проверит выбранный вариант и оставит комментарий.</p>
       </header>${traineeCasePanel(data)}`;
   }
   return `<header class="trainee-stage-heading">
-      <span class="trainee-stage-kicker">ЭТАП 5 · ПОВЫШЕНИЕ</span>
+      <span class="trainee-stage-kicker">ЭТАП 6 · ПОВЫШЕНИЕ</span>
       <h2>Заявка на повышение до юриста</h2>
       <p>Соберём результаты пройденных этапов и отправим заявку руководству.</p>
     </header>
@@ -987,6 +1023,26 @@ function renderTraineeLearningPath(data, requestedStage = null) {
 async function loadTraineePath(stage = null) {
   const data = await api("/api/trainee-path");
   renderTraineeLearningPath(data, stage);
+}
+
+async function saveTraineeRequiredProfile() {
+  const form = $("#trainee-profile-form");
+  if (!form.reportValidity()) return;
+  const result = await api("/api/profile", {
+    method: "PATCH",
+    body: {
+      memberProfile: {
+        characterFullName: $("#trainee-profile-name").value.trim(),
+        passportNumber: $("#trainee-profile-passport").value.trim(),
+        position: currentUser.role,
+        phone: $("#trainee-profile-phone").value.trim(),
+        forumProfileUrl: $("#trainee-profile-forum-url").value.trim()
+      }
+    }
+  });
+  currentUser.memberProfileComplete = Boolean(result.memberProfileComplete);
+  notify("Данные профиля сохранены. Открыто обучение.");
+  await loadTraineePath();
 }
 
 function traineeReviewCardMarkup(item) {
@@ -1104,8 +1160,8 @@ async function submitTraineeQuiz() {
     body: { attemptId: traineeQuizAttemptId, answers }
   });
   traineeQuizAttempt = null;
-  await loadTraineePath(traineeQuizResult.passed ? 3 : 2);
-  if (!traineeQuizResult.passed) traineePathStage = 2;
+  await loadTraineePath(traineeQuizResult.passed ? 4 : 3);
+  if (!traineeQuizResult.passed) traineePathStage = 3;
   renderTraineeLearningPath(traineePathState, traineePathStage);
 }
 
@@ -1119,13 +1175,13 @@ async function submitTraineeCase() {
     method: "POST",
     body: { decisionIndex: Number(selected.value) }
   });
-  await loadTraineePath(4);
+  await loadTraineePath(5);
   notify("Кейс отправлен наставнику на проверку.");
 }
 
 async function submitTraineePromotion() {
   const result = await api("/api/trainee-path/promotion", { method: "POST", body: {} });
-  await loadTraineePath(5);
+  await loadTraineePath(6);
   notify(result.alreadySubmitted ? "Заявка уже ожидает решения." : "Заявка отправлена руководству.");
 }
 
@@ -4043,14 +4099,13 @@ function renderMemberProfileForm(data) {
   $("#member-profile-passport").value = profile.passport_number || "";
   $("#member-profile-position").value = memberRole;
   $("#member-profile-phone").value = profile.phone_number || "";
-  $("#member-profile-discord-email").value = profile.discord_email || "";
   $("#member-profile-forum-url").value = profile.forum_profile_url || "";
   const complete = Boolean(data.memberProfileComplete);
   memberProfileComplete = complete;
   $("#member-profile-notice").classList.toggle("hidden", complete);
   $("#member-profile-status").textContent = complete
     ? "Профиль заполнен. Данные можно изменить и сохранить снова."
-    : "Заполните все поля, чтобы отправлять отчёты.";
+    : "Для обучения и отчётов заполните имя персонажа, паспорт, телефон и ссылку на форум. Почта Discord необязательна.";
   updateActivityReportProfileGate(complete);
 }
 
@@ -4062,7 +4117,6 @@ async function saveMemberProfile() {
     passportNumber: $("#member-profile-passport").value.trim(),
     position: currentUser.role,
     phone: $("#member-profile-phone").value.trim(),
-    discordEmail: $("#member-profile-discord-email").value.trim(),
     forumProfileUrl: $("#member-profile-forum-url").value.trim()
   };
   const result = await api("/api/profile", { method: "PATCH", body: { memberProfile } });
@@ -4071,7 +4125,7 @@ async function saveMemberProfile() {
   $("#member-profile-notice").classList.toggle("hidden", complete);
   $("#member-profile-status").textContent = complete
     ? "Данные профиля сохранены. Теперь можно отправлять отчёты."
-    : "Сохраните все обязательные данные профиля.";
+    : "Для обучения и отчётов заполните имя персонажа, паспорт, телефон и ссылку на форум. Почта Discord необязательна.";
   updateActivityReportProfileGate(complete);
   notify("Данные профиля сохранены. Их можно изменить в любой момент.");
 }
@@ -4491,6 +4545,10 @@ function renderAuditDrawer(member) {
     prosecutorComplaints: member.week_prosecutor_complaints,
     reprimands: member.week_reprimands
   };
+  const auditPersonalField = (label, value) => `<div class="audit-personal-field">
+    <dt>${label}</dt><dd>${escapeHtml(value || "Не указано")}</dd>
+  </div>`;
+  const forumProfile = String(member.profile_forum_url || "").trim();
   $("#audit-drawer-content").innerHTML = `
     <header class="audit-drawer-header">
       <div class="audit-score-ring" style="--audit-score:${score}%"><strong>${score}%</strong></div>
@@ -4500,6 +4558,19 @@ function renderAuditDrawer(member) {
         <p class="audit-drawer-meta">${escapeHtml(scoreHistoryLabel)}</p>
       </div>
     </header>
+    <section class="audit-drawer-section audit-personal-details">
+      <h4>Данные вступительной заявки и профиля</h4>
+      <dl>
+        ${auditPersonalField("Имя персонажа", member.admission_character_name || member.profile_character_name)}
+        ${auditPersonalField("Номер паспорта", member.admission_passport_id || member.profile_passport_number)}
+        ${auditPersonalField("Discord-ник", member.admission_discord_username || member.discord_username)}
+        ${auditPersonalField("Телефон", member.profile_phone_number)}
+        ${auditPersonalField("Почта Discord", member.profile_discord_email)}
+        <div class="audit-personal-field"><dt>Профиль на форуме</dt><dd>${forumProfile
+          ? `<a href="${escapeHtml(forumProfile)}" target="_blank" rel="noopener noreferrer">Открыть профиль</a>`
+          : "Не указан"}</dd></div>
+      </dl>
+    </section>
     <div class="audit-drawer-stats" aria-label="Показатели недели">
       <div><strong>${Number(metrics.documents || 0)}</strong><small>ДОКУМЕНТЫ</small></div>
       <div><strong>${Number(metrics.lawsuits || 0)}</strong><small>ИСКИ</small></div>
@@ -5371,6 +5442,7 @@ async function handleAction(button) {
   else if (action === "career-path-open-ai") await openCareerPathAi();
   else if (action === "career-interview-ready") await sendCareerInterviewReady({ joinNow: true });
   else if (action === "answer-career-interview-offer") await answerCareerInterviewOffer(button);
+  else if (action === "save-trainee-profile") await saveTraineeRequiredProfile();
   else if (action === "open-trainee-stage") {
     const stage = Number(button.dataset.stage);
     if (traineeStepAvailable(stage, traineePathState)) {
