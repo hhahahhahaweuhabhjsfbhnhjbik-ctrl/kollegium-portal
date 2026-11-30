@@ -233,17 +233,63 @@ const responses = {
     prize: 300000,
     weekStart: "2026-01-12",
     weekEnd: "2026-01-18",
-    totalPoints: 4,
-    participantCount: 1,
-    standings: [{
-      rank: 1,
-      userId: 2,
-      displayName: "Елена Петрова",
-      role: "Адвокат",
-      points: 4,
-      calls: 2,
-      bails: 1
-    }]
+    totalPoints: 21,
+    participantCount: 6,
+    standings: [
+      { rank: 1, userId: 2, displayName: "Елена Петрова", role: "Адвокат", points: 6, calls: 2, bails: 1 },
+      ...[5, 4, 3, 2, 1].map((points, index) => ({
+        rank: index + 2,
+        userId: index + 3,
+        displayName: `Участник премии ${index + 2}`,
+        role: "Адвокат",
+        points,
+        calls: 0,
+        bails: 0,
+        lawsuits: 0
+      }))
+    ]
+  },
+  "/api/promotion-practice": {
+    eligible: true,
+    stageRole: "Юрист",
+    slots: [],
+    applicationId: null,
+    submittedAt: "",
+    lawBundle: true,
+    lawyerPromotionPath: true,
+    passedLawSubjects: [],
+    rpPracticeCompletedCaseIds: [],
+    rpPracticeCases: [],
+    rpPracticeRequiredCount: 0,
+    evidenceCompletedCount: 0,
+    evidenceRequiredCount: 2,
+    practiceComplete: false,
+    canSubmit: false,
+    readinessMessage: "",
+    generalRpPracticeCases: [],
+    generalRpPracticeCompletedCaseIds: [],
+    generalRpPracticeRequiredCount: 18,
+    canRequestInterview: false,
+    interviewReady: false
+  },
+  "/api/career-path": {
+    started: true,
+    tutorialSeen: true,
+    role: "Юрист",
+    passedSubjects: [],
+    allTestsPassed: true,
+    lawsReviewed: true,
+    completedCaseIds: [],
+    requiredCaseCount: 0,
+    generalRpPracticeCompletedCaseIds: [],
+    generalRpPracticeRequiredCount: 18,
+    completedEvidenceCount: 0,
+    requiredEvidenceCount: 2,
+    practiceSubmitted: false,
+    lawyerPromotionPath: true,
+    interviewReady: false,
+    interviewPromptDismissed: false,
+    canRequestInterview: false
   },
   "/api/profiles/2": {
     profile: {
@@ -530,8 +576,10 @@ check(!practiceNav?.classList.contains("hidden") && !practiceNav?.disabled &&
   practiceNav?.getAttribute("aria-disabled") === "false" && practiceNav?.dataset.view === "practice",
 "Практика должна быть доступна активному сотруднику с правами руководителя.");
 check(document.querySelectorAll(".rp-practice-controls [data-level]").length === 3 &&
+  [...document.querySelectorAll(".lawyer-promotion-practice-only")]
+    .every((element) => element.classList.contains("hidden")) &&
   Boolean(document.querySelector("#rp-practice-content")),
-  "Раздел «Практика РП» должен содержать три кнопки уровней и область кейсов.");
+  "Три уровня кейсов должны быть скрыты от сотрудников, не повышающихся с юриста до адвоката.");
 check(!document.querySelector("#law-test-subject") &&
   document.querySelector("#law-exam-buttons") && document.querySelector(".law-exam-grid"),
 "Тесты по кодексам должны отображаться кнопками без выпадающего списка.");
@@ -564,10 +612,23 @@ auditSearch.dispatchEvent(new window.Event("input", { bubbles: true }));
 await window.navigate("giveaway");
 check(requested.includes("GET /api/giveaway") &&
   document.querySelector("#giveaway-ranking")?.textContent.includes("Елена Петрова") &&
-  document.querySelector("#giveaway-total-points")?.textContent.includes("4") &&
+  document.querySelector("#giveaway-total-points")?.textContent.includes("21") &&
+  document.querySelectorAll("#giveaway-ranking .giveaway-ranking-row").length === 6 &&
+  !document.querySelector("#giveaway-ranking .giveaway-ranking-row:last-child .giveaway-ranking-prize") &&
   !document.querySelector("#giveaway-admin-panel")?.classList.contains("hidden"),
-"Страница премии должна загружать и отображать рейтинг очков.");
+"Страница премии должна показывать всех набравших баллы, но оставлять премии только первым пяти.");
 await window.navigate("practice");
+await window.enterSession({
+  user: { ...user, role: "Юрист", discordLinked: false, discordAvatarUrl: "" },
+  csrfToken: "test-csrf"
+});
+check([...document.querySelectorAll(".lawyer-promotion-practice-only")]
+  .every((element) => !element.classList.contains("hidden")),
+"Юристу должна быть доступна практика повышения до адвоката.");
+await window.navigate("practice");
+check(document.querySelectorAll(".rp-level-progress").length === 3 &&
+  document.querySelectorAll(".rp-level-completion").length === 3,
+"У каждого уровня должны отображаться полоса и счётчик прогресса.");
 for (const level of ["rp_easy", "rp_medium", "rp_hard"]) {
   document.querySelector(`.rp-practice-controls [data-level="${level}"]`)?.dispatchEvent(
     new window.MouseEvent("click", { bubbles: true })
@@ -598,6 +659,10 @@ firstPracticeCard = document.querySelector("#rp-practice-content .rp-case-card")
 check(firstPracticeCard.classList.contains("is-completed") &&
   [...firstPracticeCard.querySelectorAll(".rp-case-option")].every((button) => button.disabled),
 "Верный ответ должен закрыть кейс и отключить его варианты.");
+check(document.querySelector('.rp-practice-controls [data-level="rp_easy"]')?.classList.contains("is-progress") &&
+  document.querySelector('.rp-practice-controls [data-level="rp_easy"] [data-level-completion]')?.textContent ===
+    "1/6 пройдено",
+"После прохождения кейса уровень должен обновить полосу и счётчик прогресса.");
 await window.navigate("practice");
 document.querySelector('.rp-practice-controls [data-level="rp_easy"]')?.dispatchEvent(
   new window.MouseEvent("click", { bubbles: true })
@@ -605,6 +670,10 @@ document.querySelector('.rp-practice-controls [data-level="rp_easy"]')?.dispatch
 check(document.querySelector("#rp-practice-content .rp-case-card")?.classList.contains("is-completed"),
 "Пройденный RP-кейс должен оставаться закрытым после повторной загрузки раздела.");
 
+await window.enterSession({
+  user: { ...user, discordLinked: false, discordAvatarUrl: "" },
+  csrfToken: "test-csrf"
+});
 document.querySelector('[data-action="open-rp-phone"]')?.dispatchEvent(
   new window.MouseEvent("click", { bubbles: true })
 );
@@ -804,16 +873,16 @@ await window.enterSession({
 check(document.querySelector("#view-laws")?.classList.contains("active") &&
   !document.querySelector("#practice-nav")?.disabled,
 "Карьерная практика должна разблокироваться из раздела законов после загрузки выполненного прогресса юриста.");
-check([...document.querySelectorAll(".career-general-practice-only")]
+check([...document.querySelectorAll(".lawyer-promotion-practice-only")]
   .every((element) => !element.classList.contains("hidden")),
-"Юристу должна быть доступна общая RP-практика.");
+"Юристу должна быть доступна практика повышения до адвоката.");
 await window.enterSession({
   user: { ...user, role: "Стажер КА", discordLinked: false, discordAvatarUrl: "" },
   csrfToken: "test-csrf"
 });
-check([...document.querySelectorAll(".career-general-practice-only")]
+check([...document.querySelectorAll(".lawyer-promotion-practice-only")]
   .every((element) => element.classList.contains("hidden")),
-"Стажёру должна быть скрыта общая RP-практика.");
+"Стажёру должна быть скрыта практика повышения до адвоката.");
 check(document.body.classList.contains("trainee-learning-mode") &&
   !document.querySelector("#trainee-path-view")?.classList.contains("hidden") &&
   document.querySelector("#career-path-legacy")?.classList.contains("hidden") &&
@@ -1029,6 +1098,16 @@ await lawsuitQuestionRequest;
 check(insertAiButton.disabled && insertAiButton.textContent === "Только для готового иска" &&
   document.querySelector("#ai-lawsuit-answer")?.textContent.includes("разделе «Законодательство»"),
 "В системе исков нельзя вставлять консультационный ответ как текст иска, вопрос направляется к консультанту по законам.");
+document.querySelector("#ai-laws-question").value = "Какие документы нужно подготовить?";
+const lawOrb = document.querySelector("#ai-laws-orb");
+const lawQuestionRequest = window.askAiAssistant("laws");
+await wait(0);
+check(lawOrb?.getAttribute("src") === "/assets/holiday-law-oracle.gif",
+  "Во время ответа консультанта по законам должен анимироваться хрустальный шар.");
+resolveAiAssistantResponse({ answer: "Подготовьте необходимые документы.", mode: "laws", cooldownSeconds: 0 });
+await lawQuestionRequest;
+check(lawOrb?.getAttribute("src") === "/assets/holiday-law-oracle-still.png",
+  "После ответа консультанта хрустальный шар должен вернуться к статичному изображению.");
 const careerApplication = {
   id: 44,
   type: "exam",
@@ -1236,6 +1315,19 @@ await window.logout();
 check(requested.includes("POST /api/auth/logout") &&
   !document.querySelector("#auth-screen")?.classList.contains("hidden"),
 "Подтверждённый выход не завершил сессию.");
+document.querySelector("#daily-fortune-trigger").click();
+check(!document.querySelector("#daily-fortune-message")?.classList.contains("hidden") &&
+  document.querySelector("#daily-fortune-message")?.textContent.trim().length > 0 &&
+  document.querySelector("#daily-fortune-trigger")?.disabled,
+"Клик по снеговику должен показать и озвучить предсказание дня.");
+const appSource = await read("web/js/app.js");
+const fortuneSource = appSource.match(/const dailyFortunes = \[([\s\S]*?)\n\];/);
+const fortuneCount = fortuneSource?.[1].match(/^\s+"/gm)?.length || 0;
+check(fortuneCount === 50, `Ожидалось ровно 50 ежедневных предсказаний, найдено: ${fortuneCount}.`);
+check(document.querySelector(".holiday-garland") &&
+  document.querySelector("#page-loading img")?.getAttribute("src") === "/assets/holiday-books-loading.gif" &&
+  document.querySelector("#user-avatar")?.classList.contains("holiday-avatar"),
+"Гирлянда, навигационная GIF и венок профиля должны быть встроены в портал.");
 
 console.log(JSON.stringify({
   ok: problems.length === 0,

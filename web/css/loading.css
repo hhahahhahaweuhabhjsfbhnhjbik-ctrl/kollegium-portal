@@ -31,18 +31,178 @@ body {
   font-size: 13px;
 }
 
-#session-loading .session-loading-spinner {
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
-  border: 2px solid rgba(245, 158, 11, 0.22);
-  border-top-color: #f4b740;
-  border-radius: 50%;
-  animation: session-spin 0.8s linear infinite;
+#session-loading .session-loading-art {
+  width: 88px;
+  height: 88px;
+  object-fit: contain;
 }
 
-@keyframes session-spin {
-  to { transform: rotate(360deg); }
+.holiday-garland {
+  position: fixed;
+  z-index: 1200;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 25px;
+  pointer-events: none;
+}
+
+.holiday-garland::before {
+  position: absolute;
+  top: -8px;
+  right: -40px;
+  left: -40px;
+  height: 23px;
+  border-bottom: 1px solid rgba(206, 214, 208, .5);
+  border-radius: 0 0 50% 50%;
+  content: "";
+}
+
+.holiday-garland::after {
+  position: absolute;
+  inset: 3px 0 0;
+  background:
+    radial-gradient(circle, #ff746f 0 3px, rgba(255, 116, 111, .24) 4px, transparent 9px) 0 2px / 72px 22px repeat-x,
+    radial-gradient(circle, #7be8ad 0 3px, rgba(123, 232, 173, .22) 4px, transparent 9px) 36px 5px / 72px 22px repeat-x,
+    radial-gradient(circle, #ffd36f 0 3px, rgba(255, 211, 111, .2) 4px, transparent 9px) 18px 0 / 72px 22px repeat-x;
+  content: "";
+  animation: holiday-garland-twinkle 1.8s ease-in-out infinite alternate;
+}
+
+.page-loading {
+  position: fixed;
+  z-index: 1100;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(7, 12, 19, .36);
+  pointer-events: none;
+  backdrop-filter: blur(2px);
+}
+
+.page-loading.hidden,
+.daily-fortune-widget.hidden,
+.daily-fortune-message.hidden {
+  display: none !important;
+}
+
+.page-loading img {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  filter: drop-shadow(0 10px 24px rgba(0, 0, 0, .35));
+}
+
+.daily-fortune-widget {
+  position: fixed;
+  z-index: 950;
+  right: 18px;
+  bottom: 14px;
+  display: flex;
+  align-items: flex-end;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.daily-fortune-trigger {
+  width: 112px;
+  height: 112px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+  filter: drop-shadow(0 8px 13px rgba(0, 0, 0, .35));
+  transition: transform .2s ease, filter .2s ease;
+}
+
+.daily-fortune-trigger:hover,
+.daily-fortune-trigger:focus-visible {
+  outline: none;
+  filter: drop-shadow(0 8px 18px rgba(245, 197, 100, .4));
+  transform: translateY(-4px) scale(1.04);
+}
+
+.daily-fortune-trigger img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.daily-fortune-message {
+  max-width: min(300px, calc(100vw - 32px));
+  margin: 0 7px;
+  padding: 12px 15px;
+  border: 1px solid rgba(244, 198, 102, .3);
+  border-radius: 15px 15px 4px 15px;
+  color: #f5eedb;
+  background: linear-gradient(145deg, rgba(29, 39, 49, .97), rgba(13, 19, 28, .98));
+  box-shadow: 0 12px 34px rgba(0, 0, 0, .32), 0 0 22px rgba(244, 198, 102, .08);
+  font-size: 12px;
+  line-height: 1.55;
+  pointer-events: auto;
+  animation: fortune-message-in .24s ease-out both;
+}
+
+.daily-fortune-widget.is-leaving {
+  animation: fortune-widget-out .35s ease-in both;
+  pointer-events: none;
+}
+
+#user-avatar.holiday-avatar,
+#welcome-avatar.holiday-avatar {
+  position: relative;
+  isolation: isolate;
+  overflow: visible;
+}
+
+#user-avatar.holiday-avatar > img,
+#welcome-avatar.holiday-avatar > img {
+  position: relative;
+  z-index: 1;
+  border-radius: inherit;
+}
+
+#user-avatar.holiday-avatar::after,
+#welcome-avatar.holiday-avatar::after {
+  position: absolute;
+  z-index: 2;
+  inset: -9px;
+  background: url("/assets/holiday-wreath.png") center / contain no-repeat;
+  content: "";
+  pointer-events: none;
+}
+
+@keyframes holiday-garland-twinkle {
+  from { opacity: .68; filter: brightness(.82); }
+  to { opacity: 1; filter: brightness(1.28); }
+}
+
+@keyframes fortune-message-in {
+  from { opacity: 0; transform: translateY(7px) scale(.98); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes fortune-widget-out {
+  to { opacity: 0; transform: translate(10px, 12px) scale(.88); }
+}
+
+@media (max-width: 540px) {
+  .daily-fortune-widget { right: 9px; bottom: 8px; }
+  .daily-fortune-trigger { width: 88px; height: 88px; }
+  .daily-fortune-message { font-size: 11px; }
+  #user-avatar.holiday-avatar::after { inset: -7px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .holiday-garland::after,
+  .daily-fortune-message,
+  .daily-fortune-widget.is-leaving {
+    animation: none;
+  }
 }
 
 #network-notice {

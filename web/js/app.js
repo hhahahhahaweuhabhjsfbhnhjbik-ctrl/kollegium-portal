@@ -249,6 +249,7 @@ function setAiCooldown(seconds) {
 
 async function askAiAssistant(mode) {
   const lawsuit = mode === "lawsuit";
+  const lawOrb = lawsuit ? null : $("#ai-laws-orb");
   const question = $(lawsuit ? "#ai-lawsuit-question" : "#ai-laws-question").value.trim();
   const status = $(lawsuit ? "#ai-lawsuit-status" : "#ai-laws-status");
   const answerNode = $(lawsuit ? "#ai-lawsuit-answer" : "#ai-laws-answer");
@@ -275,6 +276,7 @@ async function askAiAssistant(mode) {
   copyButton.disabled = true;
   const submitButton = $(`[data-action="${lawsuit ? "ask-ai-lawsuit" : "ask-ai-laws"}"]`);
   submitButton.disabled = true;
+  if (lawOrb) lawOrb.src = lawOrb.dataset.thinkingSrc;
   try {
     const data = await api("/api/ai-assistant", {
       method: "POST",
@@ -327,6 +329,8 @@ async function askAiAssistant(mode) {
     const retryMatch = String(error.message || "").match(/через\s+(\d+)\s*с/iu);
     if (retryMatch) setAiCooldown(Number(retryMatch[1]));
     else submitButton.disabled = false;
+  } finally {
+    if (lawOrb) lawOrb.src = lawOrb.dataset.idleSrc;
   }
 }
 
@@ -457,6 +461,7 @@ function userInitials(name) {
 }
 
 function renderUserAvatar(element, user) {
+  element.classList.add("holiday-avatar");
   const initials = userInitials(user.displayName);
   const avatarUrl = String(user.discordAvatarUrl || "");
   const isDiscordCdnUrl = /^https:\/\/cdn\.discordapp\.com\/(?:avatars\/\d+\/[\w-]+\.(?:png|gif|webp)|embed\/avatars\/\d+\.png)(?:\?size=\d{2,4})?$/.test(avatarUrl);
@@ -528,7 +533,7 @@ function applyRoleVisibility() {
   setHidden(".career-path-only", !careerPathRole);
   setHidden(".trainee-only", !trainee);
   setHidden(".trainee-case-reviewer-only", !traineeCaseReviewerRoles.includes(currentUser.role));
-  setHidden(".career-general-practice-only", trainee);
+  setHidden(".lawyer-promotion-practice-only", currentUser.role !== "Юрист");
   const practiceNav = $("#practice-nav");
   const practiceLocked = !hasPractice;
   practiceNav.disabled = practiceLocked;
@@ -736,10 +741,15 @@ async function navigate(name) {
     giveaway: loadGiveaway,
     reports: loadReports
   };
+  const pageLoading = $("#page-loading");
+  const showLoading = window.setTimeout(() => pageLoading.classList.remove("hidden"), 120);
   try {
     await loaders[name]?.();
   } catch (error) {
     notify(error.message);
+  } finally {
+    window.clearTimeout(showLoading);
+    pageLoading.classList.add("hidden");
   }
 }
 
@@ -3466,11 +3476,8 @@ async function loadRpPractice() {
     }
     return;
   }
-  const [data] = await Promise.all([
-    api("/api/rp-practice/completions"),
-    loadPromotionPractice()
-  ]);
-  rpPracticeCompleted = new Set(data.completedCaseIds || []);
+  rpPracticeCompleted = new Set();
+  await loadPromotionPractice();
   renderRpPractice();
 }
 
@@ -3490,6 +3497,18 @@ function startRpPractice(level) {
 
 function renderRpPractice() {
   const container = $("#rp-practice-content");
+  $$("[data-level-progress]").forEach((progress) => {
+    const level = progress.dataset.levelProgress;
+    const cases = rpPracticeCases.filter((question) => question.level === level);
+    const completedCount = cases.filter((question) => rpPracticeCompleted.has(question.id)).length;
+    const percent = cases.length ? Math.round(completedCount / cases.length * 100) : 0;
+    const button = progress.closest("[data-level]");
+    progress.querySelector("[data-progress-fill]").style.width = `${percent}%`;
+    button.querySelector("[data-level-completion]").textContent = `${completedCount}/${cases.length} пройдено`;
+    button.classList.toggle("is-progress", completedCount > 0 && completedCount < cases.length);
+    button.classList.toggle("is-complete", cases.length > 0 && completedCount === cases.length);
+    button.setAttribute("aria-label", `${rpPracticeLevelNames[level]}: ${completedCount} из ${cases.length} кейсов пройдено`);
+  });
   if (!rpPracticeLevel) {
     container.innerHTML = `<div class="rp-practice-empty">Выберите уровень, чтобы увидеть короткие RP-кейсы. Верно решённые кейсы будут закрыты.</div>`;
     return;
@@ -3503,6 +3522,10 @@ function renderRpPractice() {
   container.innerHTML = `<div class="rp-level-summary">
       <div><span class="badge badge-gold">${escapeHtml(rpPracticeLevelNames[rpPracticeLevel])}</span>
         <strong>${completedCount} / ${cases.length} пройдено</strong></div>
+      <div class="rp-level-track" role="progressbar" aria-valuenow="${completedCount}"
+        aria-valuemin="0" aria-valuemax="${cases.length}" aria-label="Прогресс уровня">
+        <span style="width:${Math.round(completedCount / cases.length * 100)}%"></span>
+      </div>
       <p>${completedCount === cases.length
         ? "Все кейсы этого уровня пройдены. Ожидайте загрузки новых ситуаций."
         : "Решите каждый кейс правильно — он станет закрытым и больше не будет доступен для повторного прохождения."}</p>
@@ -4602,7 +4625,7 @@ async function loadGiveaway() {
   $("#giveaway-ranking").innerHTML = standings.length ? standings.map((member) => {
     const rank = Number(member.rank);
     const prize = prizeForRank(rank);
-    return `<article class="giveaway-ranking-row${rank === 1 ? " is-leader" : ""}">
+    return `<article class="giveaway-ranking-row${rank === 1 ? " is-leader" : ""}${rank > 5 ? " is-unrewarded" : ""}">
       <span class="giveaway-rank">${Number(member.rank)}</span>
       <span class="giveaway-ranking-person">
         <strong>${escapeHtml(member.displayName)}</strong>
@@ -5676,9 +5699,146 @@ $("#quiz-dialog").addEventListener("click", (event) => {
   }
 });
 
+const dailyFortunes = [
+  "Сегодня хорошая идея может прийти во время самого обычного разговора.",
+  "Терпение сегодня сэкономит вам больше времени, чем спешка.",
+  "Один завершённый пункт списка принесёт больше радости, чем десять новых.",
+  "Ваша внимательность заметит то, что другие пропустят.",
+  "Небольшая помощь сегодня вернётся тёплой благодарностью.",
+  "Сегодня удачный день, чтобы разобрать накопившиеся дела.",
+  "Смелый вопрос откроет дорогу к полезному ответу.",
+  "Вас ждёт приятная новость от человека, о котором вы давно не слышали.",
+  "Хорошее настроение сегодня заразительно — поделитесь им с коллегами.",
+  "Спокойный план окажется сильнее импровизации.",
+  "Сегодня вы найдёте нужные слова в нужный момент.",
+  "Внимание к деталям принесёт вам маленькую победу.",
+  "Сделайте короткую паузу — и следующий шаг станет очевиднее.",
+  "Ваш опыт сегодня поможет кому-то избежать лишней ошибки.",
+  "Сегодня отличный день, чтобы завершить то, что давно откладывали.",
+  "Неожиданная встреча подарит новую тему для улыбки.",
+  "Ваши старания заметят, даже если вы не станете о них рассказывать.",
+  "Сегодня добрый жест запомнится надолго.",
+  "Поручение, которое казалось сложным, начнёт складываться по частям.",
+  "Вас ждёт ясность там, где недавно было слишком много вопросов.",
+  "Сегодня внимательное чтение сэкономит вам лишний круг работы.",
+  "Тёплый чай и короткий отдых вернут запас хороших идей.",
+  "Кто-то оценит вашу надёжность именно сегодня.",
+  "Не бойтесь начать с малого: хороший результат вырастет из простого шага.",
+  "Сегодня удача любит тех, кто проверяет документы перед отправкой.",
+  "Вас ждёт разговор, после которого станет легче двигаться дальше.",
+  "Ваша выдержка поможет сохранить мир и ясность вокруг.",
+  "Сегодня можно смело попросить о помощи — рядом есть отзывчивый человек.",
+  "Хорошая новость появится в самый подходящий момент.",
+  "Дайте новой идее шанс: в ней может быть полезное зерно.",
+  "Сегодня вы справитесь быстрее, если сначала расставите приоритеты.",
+  "Улыбка коллеги станет лучшей частью вашего рабочего дня.",
+  "Аккуратность сегодня приведёт к красивому результату.",
+  "Вам откроется простой выход из непростой ситуации.",
+  "Сегодня стоит отметить собственный прогресс, даже если он небольшой.",
+  "Честный разговор поможет расставить всё по местам.",
+  "Ваша любознательность приведёт к полезному открытию.",
+  "Неожиданная благодарность напомнит, что ваша работа важна.",
+  "Сегодня хороший момент, чтобы поделиться полезным советом.",
+  "Трудная задача станет понятнее, если разбить её на короткие шаги.",
+  "Вас ждёт спокойный и продуктивный отрезок дня.",
+  "Сегодня удастся найти нужную информацию с первой попытки.",
+  "Ваше спокойствие поможет команде сохранить хороший настрой.",
+  "Один добрый комплимент сделает чей-то день заметно светлее.",
+  "Сегодня пришло время довериться подготовке и показать, что вы умеете.",
+  "Небольшой порядок на рабочем месте принесёт большой порядок в мыслях.",
+  "Вас ждёт приятный повод гордиться собой.",
+  "Сегодня вы увидите, как далеко продвинулись благодаря постоянству.",
+  "Свежий взгляд поможет найти решение, которое было рядом.",
+  "Пусть сегодня будет больше поводов для благодарности и меньше спешки."
+];
+
+function moscowDateParts(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Europe/Moscow",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(date);
+  return Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+}
+
+function getDailyFortune(dateKey) {
+  let hash = 2166136261;
+  for (let index = 0; index < dateKey.length; index += 1) {
+    hash = Math.imul(hash ^ dateKey.charCodeAt(index), 16777619);
+  }
+  return dailyFortunes[(hash >>> 0) % dailyFortunes.length];
+}
+
+function dismissDailyFortune() {
+  const widget = $("#daily-fortune-widget");
+  if (fortuneDismissTimer !== null) {
+    window.clearTimeout(fortuneDismissTimer);
+    fortuneDismissTimer = null;
+  }
+  widget.classList.add("is-leaving");
+  window.setTimeout(() => {
+    widget.classList.add("hidden");
+    widget.classList.remove("is-leaving");
+    $("#daily-fortune-message").classList.add("hidden");
+    $("#daily-fortune-trigger").setAttribute("aria-expanded", "false");
+  }, 350);
+}
+
+let fortuneDismissTimer = null;
+
+function announceDailyFortune() {
+  const parts = moscowDateParts();
+  const dateKey = `${parts.year}-${parts.month}-${parts.day}`;
+  const text = getDailyFortune(dateKey);
+  const message = $("#daily-fortune-message");
+  const trigger = $("#daily-fortune-trigger");
+  message.textContent = text;
+  message.classList.remove("hidden");
+  trigger.setAttribute("aria-expanded", "true");
+  trigger.disabled = true;
+  window.localStorage.setItem("kollegium-daily-fortune-date", dateKey);
+  if ("speechSynthesis" in window && typeof window.SpeechSynthesisUtterance === "function") {
+    const utterance = new window.SpeechSynthesisUtterance(text);
+    utterance.lang = "ru-RU";
+    utterance.onend = dismissDailyFortune;
+    utterance.onerror = dismissDailyFortune;
+    window.speechSynthesis.speak(utterance);
+    fortuneDismissTimer = window.setTimeout(dismissDailyFortune, 20000);
+  } else {
+    fortuneDismissTimer = window.setTimeout(dismissDailyFortune, 10000);
+  }
+}
+
+function scheduleDailyFortune() {
+  const parts = moscowDateParts();
+  const dateKey = `${parts.year}-${parts.month}-${parts.day}`;
+  const beforeDailyReveal = parts.hour === "00" && parts.minute === "00";
+  const alreadyRead = window.localStorage.getItem("kollegium-daily-fortune-date") === dateKey;
+  const widget = $("#daily-fortune-widget");
+  if (!beforeDailyReveal && !alreadyRead) {
+    widget.classList.remove("hidden", "is-leaving");
+    $("#daily-fortune-trigger").disabled = false;
+  }
+  const daysUntilReveal = beforeDailyReveal ? 0 : 1;
+  const nextReveal = Date.UTC(
+    Number(parts.year),
+    Number(parts.month) - 1,
+    Number(parts.day) + daysUntilReveal,
+    0,
+    1
+  ) - 3 * 60 * 60 * 1000;
+  window.setTimeout(scheduleDailyFortune, Math.max(1000, nextReveal - Date.now()));
+}
+
 async function initialize() {
   authMode("login");
   renderLawsuitFields();
+  $("#daily-fortune-trigger").addEventListener("click", announceDailyFortune);
+  scheduleDailyFortune();
   const now = new Date();
   $("#reportPeriod").value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   $("#activity-report-date").value = localDateValue(now);

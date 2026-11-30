@@ -1112,6 +1112,9 @@ test("desktop server serves the portal and shuts down cleanly", async () => {
     const maintenance = await fetch(`http://127.0.0.1:${portal.port}/`);
     assert.equal(maintenance.status, 503);
     assert.match(await maintenance.text(), /Технические работы/);
+    const maintenanceSnowman = await fetch(`http://127.0.0.1:${portal.port}/assets/holiday-maintenance-snowman.gif`);
+    assert.equal(maintenanceSnowman.status, 200);
+    assert.equal(maintenanceSnowman.headers.get("content-type"), "image/gif");
     const maintenanceHealth = await fetch(`http://127.0.0.1:${portal.port}/api/health`);
     assert.deepEqual(await maintenanceHealth.json(), { ok: true, apiVersion: 4, maintenance: true, aiConfigured: false });
 
@@ -1552,6 +1555,12 @@ test("staff accounts require approval and trainees stay gated until promotion", 
     assert.equal(examStampResponse.status, 200);
     assert.equal(examStampResponse.contentType, "image/png");
     assert.ok(examStampResponse.bytes.length > 1_000);
+    const dailySnowman = await trainee.raw("/assets/holiday-daily-snowman.gif");
+    assert.equal(dailySnowman.status, 200);
+    assert.equal(dailySnowman.contentType, "image/gif");
+    const wreath = await trainee.raw("/assets/holiday-wreath.png");
+    assert.equal(wreath.status, 200);
+    assert.equal(wreath.contentType, "image/png");
   } finally {
     db.close();
   }
@@ -2580,7 +2589,7 @@ test("Discord is optional for staff portal access and remains available to link"
     assert.equal(status.data.linked, false);
     assert.equal((await staff("/api/profile")).status, 200);
     assert.equal((await staff("/api/applications")).status, 200);
-    assert.equal((await staff("/api/rp-practice/completions")).status, 200);
+    assert.equal((await staff("/api/rp-practice/completions")).status, 403);
     const link = await staff("/api/discord/link", "POST", {});
     assert.equal(link.status, 200);
     assert.ok(new URL(link.data.authorizeUrl).searchParams.get("state"));
@@ -3308,10 +3317,13 @@ test("all law tests are available to staff and supplied law text omits copied im
   db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
     .run("lawyer", passwordHash, "Юрист", "Юрист", "active");
   db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+    .run("attorney", passwordHash, "Адвокат", "Адвокат", "active");
+  db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
     .run("citizen", passwordHash, "Гражданин", "Гражданин", "active");
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   const lawyer = await createClient(baseUrl);
+  const attorney = await createClient(baseUrl);
   const citizen = await createClient(baseUrl);
 
   try {
@@ -3334,6 +3346,13 @@ test("all law tests are available to staff and supplied law text omits copied im
     assert.equal((await lawyer("/api/rp-practice/answer", "POST", {
       caseId: "unknown-case", answerIndex: 0
     })).status, 404);
+    assert.equal((await attorney("/api/auth/login", "POST", {
+      username: "attorney", password: "CodeExamPassword!23"
+    })).status, 200);
+    assert.equal((await attorney("/api/rp-practice/completions")).status, 403);
+    assert.equal((await attorney("/api/rp-practice/answer", "POST", {
+      caseId: "rp_easy_01", answerIndex: 1
+    })).status, 403);
     for (const subject of ["ak", "pk", "uk"]) {
       assert.equal((await lawyer(`/api/exams/current?subject=${subject}`)).status, 403);
     }
@@ -3926,6 +3945,24 @@ test("monthly reports are role-protected and sync only portal aggregates to Goog
     assert.deepEqual(resetStandings.data.standings, []);
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM giveaway_point_entries").get().count, 4);
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM giveaway_manual_point_entries").get().count, 1);
+
+    const pointEpoch = db.prepare("SELECT campaign_epoch FROM giveaway_state WHERE id = 1").get().campaign_epoch;
+    for (let index = 1; index <= 6; index += 1) {
+      const userId = Number(db.prepare(`INSERT INTO users
+        (username,password_hash,display_name,role,status) VALUES (?,?,?,'Адвокат','active')`)
+        .run(`weekly-prize-${index}`, passwordHash, `Участник премии ${index}`).lastInsertRowid);
+      awardGiveawayPoints(db, userId, index, "12345678901234567");
+    }
+    db.prepare(`INSERT INTO giveaway_manual_point_entries
+      (user_id,points,campaign_epoch,week_start,awarded_by_discord_id)
+      VALUES (?,99,?,'2000-01-03','12345678901234567')`)
+      .run(lawyerId, pointEpoch);
+    const newWeekStandings = await lawyer("/api/giveaway");
+    assert.equal(newWeekStandings.data.weekStart, resetStandings.data.weekStart);
+    assert.equal(newWeekStandings.data.totalPoints, 21);
+    assert.equal(newWeekStandings.data.participantCount, 6);
+    assert.deepEqual(newWeekStandings.data.standings.map((item) => item.points), [6, 5, 4, 3, 2, 1]);
+    assert.equal(newWeekStandings.data.standings[5].rank, 6);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

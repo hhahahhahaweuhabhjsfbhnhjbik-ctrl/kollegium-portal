@@ -158,13 +158,15 @@ const maintenancePage = `<!doctype html>
   <style>
     :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101515; color: #eee8d5; }
     body { min-height: 100vh; display: grid; place-items: center; margin: 0; padding: 24px; box-sizing: border-box; }
-    main { max-width: 560px; padding: 36px; border: 1px solid #756b42; border-radius: 20px; background: #171d1c; text-align: center; }
+    main { max-width: 560px; padding: 28px 36px 36px; border: 1px solid #756b42; border-radius: 20px; background: #171d1c; text-align: center; box-shadow: 0 24px 70px #0008; }
+    img { display: block; width: min(220px, 60vw); height: auto; margin: 0 auto 12px; }
     h1 { color: #d3bb70; }
     p { line-height: 1.6; }
   </style>
 </head>
 <body>
   <main>
+    <img src="/assets/holiday-maintenance-snowman.gif" alt="Новогодний снеговик">
     <h1>Технические работы</h1>
     <p>Портал временно недоступен. Мы устраняем неполадки и скоро вернёмся.</p>
   </main>
@@ -2352,8 +2354,7 @@ function getGiveawayLeaderboard(db) {
       calls: Number(row.calls),
       bails: Number(row.bails),
       lawsuits: Number(row.lawsuits)
-    }))
-    .slice(0, 5);
+    }));
   return {
     enabled: Boolean(Number(state.enabled)),
     finished: Boolean(Number(state.finished)),
@@ -4043,7 +4044,10 @@ export function createPortalServer(options = {}) {
       const requestUrl = new URL(req.url, `http://${req.headers.host || "localhost"}`);
       const pathname = requestUrl.pathname;
       const maintenanceMode = db.prepare("SELECT value FROM portal_settings WHERE key = 'maintenance_mode'").get()?.value === "on";
-      if (maintenanceMode && !(pathname === "/api/health" && req.method === "GET")) {
+      if (maintenanceMode && !(
+        (pathname === "/api/health" && req.method === "GET") ||
+        (pathname === "/assets/holiday-maintenance-snowman.gif" && req.method === "GET")
+      )) {
         res.writeHead(503, {
           "content-type": "text/html; charset=utf-8",
           "cache-control": "no-store",
@@ -4621,9 +4625,8 @@ export function createPortalServer(options = {}) {
         }
 
         if (pathname === "/api/rp-practice/completions" && req.method === "GET") {
-          if (user.role === citizenRole) throw new HttpError(403, "RP-практика доступна только сотрудникам Коллегии.");
-          if (user.role === "Стажер КА") {
-            throw new HttpError(403, "Разбор ситуационных кейсов откроется после повышения до юриста.");
+          if (user.role !== "Юрист") {
+            throw new HttpError(403, "Ситуационные кейсы доступны только юристам на этапе повышения до адвоката.");
           }
           const completedCaseIds = db.prepare(
             "SELECT case_id FROM rp_practice_completions WHERE user_id = ? ORDER BY completed_at"
@@ -4632,9 +4635,8 @@ export function createPortalServer(options = {}) {
         }
 
         if (pathname === "/api/rp-practice/answer" && req.method === "POST") {
-          if (user.role === citizenRole) throw new HttpError(403, "RP-практика доступна только сотрудникам Коллегии.");
-          if (user.role === "Стажер КА") {
-            throw new HttpError(403, "Разбор ситуационных кейсов откроется после повышения до юриста.");
+          if (user.role !== "Юрист") {
+            throw new HttpError(403, "Ситуационные кейсы доступны только юристам на этапе повышения до адвоката.");
           }
           const body = requireObject(await readJson(req));
           const caseId = String(body.caseId || "").trim();
@@ -10112,12 +10114,22 @@ ${examples}
         "/assets/role-senior-attorney.png": "role-senior-attorney.png",
         "/assets/role-deputy-head.png": "role-deputy-head.png",
         "/assets/role-head.png": "role-head.png",
+        "/assets/holiday-wreath.png": "holiday-wreath.png",
+        "/assets/holiday-law-oracle-still.png": "holiday-law-oracle-still.png",
+        "/assets/holiday-maintenance-snowman.gif": "holiday-maintenance-snowman.gif",
+        "/assets/holiday-daily-snowman.gif": "holiday-daily-snowman.gif",
+        "/assets/holiday-books-loading.gif": "holiday-books-loading.gif",
+        "/assets/holiday-law-oracle.gif": "holiday-law-oracle.gif",
         "/favicon.ico": "portal.ico"
       };
       if (req.method === "GET" && Object.hasOwn(publicImages, pathname)) {
         const image = await readFile(path.join(root, "assets", publicImages[pathname]));
         res.writeHead(200, {
-          "content-type": pathname.endsWith(".ico") ? "image/x-icon" : "image/png",
+          "content-type": pathname.endsWith(".ico")
+            ? "image/x-icon"
+            : pathname.endsWith(".gif")
+              ? "image/gif"
+              : "image/png",
           "content-length": image.length,
           "cache-control": "public, max-age=86400",
           "x-content-type-options": "nosniff"

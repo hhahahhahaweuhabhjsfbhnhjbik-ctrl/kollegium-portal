@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Коллегия Адвокатов — Портал</title>
   <link rel="icon" type="image/png" href="/assets/site-icon.png" />
-  <link rel="stylesheet" href="/web/css/loading.css?v=20261125-10" />
+  <link rel="stylesheet" href="/web/css/loading.css?v=20261201-holiday-1" />
 </head>
 <body>
 
@@ -108,10 +108,23 @@
     </symbol>
   </svg>
 
+  <div class="holiday-garland" aria-hidden="true"></div>
   <div id="session-loading" class="auth-screen session-loading" role="status">
-    <span class="session-loading-spinner" aria-hidden="true"></span>
+    <img class="session-loading-art" src="/assets/holiday-books-loading.gif" alt="" aria-hidden="true">
     <span>Проверяем сессию…</span>
   </div>
+  <div id="page-loading" class="page-loading hidden" role="status" aria-label="Загружаем раздел">
+    <img src="/assets/holiday-books-loading.gif" alt="" aria-hidden="true">
+    <span class="sr-only">Загружаем раздел…</span>
+  </div>
+  <aside id="daily-fortune-widget" class="daily-fortune-widget hidden" aria-label="Ежедневное новогоднее предсказание">
+    <p id="daily-fortune-message" class="daily-fortune-message hidden" role="status" aria-live="polite"></p>
+    <button id="daily-fortune-trigger" class="daily-fortune-trigger" type="button"
+      aria-label="Узнать новогоднее предсказание на сегодня" aria-expanded="false">
+      <img src="/assets/holiday-daily-snowman.gif" alt="" aria-hidden="true">
+      <span class="sr-only">Узнать предсказание</span>
+    </button>
+  </aside>
   <div id="auth-screen" class="auth-screen hidden">
     <section class="card auth-card">
       <div class="auth-brand"><img src="/assets/site-icon.png" alt="" aria-hidden="true"></div>
@@ -399,7 +412,7 @@
                 <button class="quick-action-link staff-only" type="button" data-view="tests">
                   <span class="quick-action-icon">01</span><span><strong>Экзамены</strong><small>Проверить знания</small></span><b aria-hidden="true">→</b>
                 </button>
-                <button class="quick-action-link staff-only practice-only career-general-practice-only hidden" type="button" data-view="practice">
+                <button class="quick-action-link staff-only practice-only lawyer-promotion-practice-only hidden" type="button" data-view="practice">
                   <span class="quick-action-icon">RP</span><span><strong>RP-практика</strong><small>Разобрать ситуацию</small></span><b aria-hidden="true">→</b>
                 </button>
                 <button class="quick-action-link document-only hidden" type="button" data-view="lawsuits">
@@ -611,7 +624,9 @@
             <section class="ai-assistant-card ai-assistant-laws" aria-labelledby="ai-laws-title">
               <div class="ai-assistant-heading">
                 <div class="ai-assistant-brand">
-                  <img class="ai-assistant-avatar" src="/assets/law-association-seal.png" alt="ИИ-помощник Коллегии адвокатов">
+                  <img id="ai-laws-orb" class="ai-assistant-avatar" src="/assets/holiday-law-oracle-still.png"
+                    data-idle-src="/assets/holiday-law-oracle-still.png"
+                    data-thinking-src="/assets/holiday-law-oracle.gif" alt="Хрустальный шар консультанта по законам">
                   <div>
                     <h3 id="ai-laws-title">Консультант по законам штата</h3>
                     <p>Ответ с опорой на загруженную законодательную базу</p>
@@ -832,25 +847,31 @@
                   data-action="submit-promotion-practice" disabled>Отправить заявку на повышение</button>
               </div>
             </section>
-            <div class="rp-practice-heading career-general-practice-only">
+            <div class="rp-practice-heading lawyer-promotion-practice-only">
               <div>
-                <span class="badge badge-gold">RP-ПРАКТИКА</span>
-                <h2>Разбор ситуационных кейсов</h2>
-                <p class="text-muted">Юристу нужно пройти все 18 кейсов для повышения до адвоката. Выберите уровень, ответьте на вопросы и получите результат с пояснением и ссылкой на норму.</p>
+                <span class="badge badge-gold">ЮРИСТ → АДВОКАТ</span>
+                <h2>Ситуационная практика</h2>
+                <p class="text-muted">Пройдите 18 кейсов на трёх уровнях, чтобы подготовиться к повышению. За каждый правильный ответ вы получите разбор и ссылку на норму.</p>
               </div>
             </div>
-            <div class="rp-practice-controls career-general-practice-only" role="group" aria-label="Выберите уровень RP-практики">
+            <div class="rp-practice-controls lawyer-promotion-practice-only" role="group" aria-label="Выберите уровень практики повышения до адвоката">
               <button class="rp-level-button" type="button" data-action="start-rp-practice" data-level="rp_easy" aria-pressed="false">
                 <span class="rp-level-number">01</span><strong>Первый уровень</strong><small>Базовые ситуации · 6 кейсов</small>
+                <span class="rp-level-progress" data-level-progress="rp_easy"><span data-progress-fill></span></span>
+                <span class="rp-level-completion" data-level-completion>0/6 пройдено</span>
               </button>
               <button class="rp-level-button" type="button" data-action="start-rp-practice" data-level="rp_medium" aria-pressed="false">
                 <span class="rp-level-number">02</span><strong>Второй уровень</strong><small>Практические ситуации · 6 кейсов</small>
+                <span class="rp-level-progress" data-level-progress="rp_medium"><span data-progress-fill></span></span>
+                <span class="rp-level-completion" data-level-completion>0/6 пройдено</span>
               </button>
               <button class="rp-level-button" type="button" data-action="start-rp-practice" data-level="rp_hard" aria-pressed="false">
                 <span class="rp-level-number">03</span><strong>Третий уровень</strong><small>Сложные ситуации · 6 кейсов</small>
+                <span class="rp-level-progress" data-level-progress="rp_hard"><span data-progress-fill></span></span>
+                <span class="rp-level-completion" data-level-completion>0/6 пройдено</span>
               </button>
             </div>
-            <div id="rp-practice-content" class="rp-practice-content career-general-practice-only" aria-live="polite">
+            <div id="rp-practice-content" class="rp-practice-content lawyer-promotion-practice-only" aria-live="polite">
               <div class="rp-practice-empty">Выберите уровень, чтобы увидеть короткие RP-кейсы. Верно решённые кейсы будут закрыты.</div>
             </div>
             <article class="card rp-phone-launch">
@@ -1430,6 +1451,6 @@
     </div>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="/api/frontend/loader?v=20261130-2"></script>
+  <script type="module" src="/api/frontend/loader?v=20261201-holiday-1"></script>
 </body>
 </html>

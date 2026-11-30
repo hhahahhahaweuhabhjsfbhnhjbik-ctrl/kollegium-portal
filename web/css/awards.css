@@ -177,6 +177,7 @@
 .giveaway-leaderboard-heading p { font-size: 11px; }
 .giveaway-ranking { display: grid; gap: 8px; }
 .giveaway-ranking-row { display: grid; grid-template-columns: 38px minmax(140px, 1fr) repeat(3, minmax(85px, .42fr)) minmax(105px, .48fr) minmax(82px, .38fr); align-items: center; gap: 12px; padding: 11px 14px; border: 1px solid var(--border-subtle); border-radius: 12px; background: linear-gradient(100deg, rgba(24, 34, 55, .72), rgba(13, 19, 32, .82)); }
+.giveaway-ranking-row.is-unrewarded { grid-template-columns: 38px minmax(140px, 1fr) repeat(3, minmax(85px, .42fr)) minmax(82px, .38fr); }
 .giveaway-ranking-row.is-leader { border-color: rgba(244, 183, 64, .38); background: linear-gradient(100deg, rgba(75, 58, 25, .38), rgba(13, 19, 32, .9)); box-shadow: inset 3px 0 #f4b740; }
 .giveaway-rank { display: grid; width: 30px; height: 30px; place-items: center; border: 1px solid var(--border-subtle); border-radius: 9px; color: #aab6c8; background: rgba(148, 163, 184, .07); font-size: 11px; font-weight: 850; }
 .is-leader .giveaway-rank { border-color: rgba(244, 183, 64, .4); color: #ffd575; background: rgba(244, 183, 64, .13); }
