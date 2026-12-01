@@ -3351,6 +3351,7 @@ function getCareerPromotionReadiness(db, item) {
 
 function extractLawContext(query, lawFiles) {
   const terms = [...new Set(String(query).toLocaleLowerCase("ru")
+    .replace(/ё/g, "е")
     .replace(/[^\p{L}\p{N}\s.]/gu, " ")
     .split(/\s+/)
     .filter((term) => term.length >= 2))]
@@ -3359,12 +3360,14 @@ function extractLawContext(query, lawFiles) {
   for (const law of lawFiles) {
     const text = law.text.replace(/\r\n?/g, "\n").trim();
     if (!text) continue;
+    const lawNameLower = law.name.toLocaleLowerCase("ru").replace(/ё/g, "е");
+    const lawNameScore = terms.reduce((sum, term) => sum + (lawNameLower.includes(term) ? term.length * 4 : 0), 0);
     const paragraphs = text.split(/\n{2,}|\n(?=\s*(?:Статья\s+)?\d+(?:[.)]|\s))/i);
     for (let index = 0; index < paragraphs.length; index += 1) {
       const paragraph = paragraphs[index].trim();
       if (paragraph.length < 20) continue;
-      const lower = paragraph.toLocaleLowerCase("ru");
-      const score = terms.reduce((sum, term) => sum + (lower.includes(term) ? term.length : 0), 0);
+      const lower = paragraph.toLocaleLowerCase("ru").replace(/ё/g, "е");
+      const score = lawNameScore + terms.reduce((sum, term) => sum + (lower.includes(term) ? term.length : 0), 0);
       chunks.push({ law: law.name, text: paragraph.slice(0, 2400), score });
     }
   }
@@ -3373,7 +3376,7 @@ function extractLawContext(query, lawFiles) {
   let length = 0;
   for (const chunk of chunks) {
     if (chunk.score === 0 && selected.length >= 8) break;
-    if (length + chunk.text.length > 90000) break;
+    if (length + chunk.text.length > 60000) break;
     selected.push(chunk);
     length += chunk.text.length;
   }
@@ -4611,10 +4614,7 @@ export function createPortalServer(options = {}) {
               });
             } catch {}
           }
-          const context = lawFiles
-            .sort((left, right) => left.name.localeCompare(right.name, "ru"))
-            .map((law) => `### ПОЛНЫЙ ТЕКСТ: ${law.name}\n${law.text}`)
-            .join("\n\n");
+          const context = extractLawContext(question, lawFiles);
           const systemInstruction = mode === "lawsuit"
             ? `Ты — помощник только для составления исковых документов в системе исков Коллегии Адвокатов.
 Явная команда пользователя вида «создай иск», «составь иск», «подготовь иск» или «подать иск» ВСЕГДА является просьбой подготовить документ, даже если текст содержит слова «статья», «задержание», «кафнули» или номинал нарушения. В такой просьбе не перенаправляй пользователя в раздел законодательства и не отвечай консультацией.
@@ -4630,7 +4630,7 @@ export function createPortalServer(options = {}) {
 При вопросах о доставлении в Федеральную тюрьму различай помещение в СИЗО и перевод в Федеральную тюрьму. Сопоставляй пункты 7.10–7.12 Закона о пенитенциарных учреждениях, пункт 6.4 Процессуального кодекса и статью 38 Закона о закрытых и охраняемых территориях: проверь основание и полномочия, а также завершена ли передача уполномоченному сотруднику и сообщены ли ему необходимые сведения. Не считай один факт прибытия доказательством завершенной передачи. Не утверждай, что доставивший сотрудник обязан оставаться до конкретного события или срока, если такая обязанность прямо не установлена; отделяй практический вывод о необходимости завершить передачу от прямого текста закона.
 Не показывай внутренние рассуждения. В ответе кратко укажи применимые нормы и практический вывод; явно обозначай, где закон говорит прямо, а где приводится толкование или вывод по аналогии. Если точной нормы нет, не выдумывай ее и не отказывайся от анализа: изложи наиболее обоснованное толкование смежных норм с оговоркой о его пределах. Если база не позволяет сделать надежный вывод или содержит противоречия, скажи об этом и посоветуй уточнить вопрос у Руководства Коллегии Адвокатов (ГКА/ЗГКА).
 Не придумывай факты, номера статей, части или пункты и не заявляй о приоритете одного акта над другим без основания в базе. Не показывай Markdown-маркеры, не используй таблицы и блоки кода.
-Ниже передана полная загруженная законодательная база штата.`;
+Ниже переданы наиболее релевантные фрагменты загруженной законодательной базы штата.`;
           const userPrompt = `${context ? `ЗАКОНОДАТЕЛЬНАЯ БАЗА:\n${context}\n\n` : ""}ВОПРОС ИЛИ СИТУАЦИЯ:\n${question}`;
           const answer = await requestOpenRouterText({
             apiKey: openRouterKey,

@@ -509,8 +509,9 @@ test("legal AI reasons across related laws and receives the new penitentiary law
     assert.match(instruction, /Сопоставляй нормы разных актов/);
     assert.match(instruction, /катана/);
     assert.match(instruction, /передача уполномоченному сотруднику/);
-    assert.match(context, /ПОЛНЫЙ ТЕКСТ: Закон о пенитенциарных учреждениях/);
+    assert.match(context, /Закон о пенитенциарных учреждениях/);
     assert.match(context, /7\.12 После ознакомления/);
+    assert.ok(context.length < 100000);
     assert.doesNotMatch(context, /divider\.png|\u200B/);
   } finally {
     server.closeAllConnections();
