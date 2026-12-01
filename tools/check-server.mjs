@@ -106,9 +106,10 @@ try {
   const csp = String(page.headers.get("content-security-policy") || "");
   check(csp.includes("script-src 'self' blob:"), "CSP должен разрешать blob-модуль загрузчика.");
   check(!/script-src[^;]*'unsafe-inline'/.test(csp), "CSP не должен разрешать инлайновые скрипты.");
-  const decreeQueue = await request("/api/promotion-decree");
-  check(decreeQueue.status === 200 && decreeQueue.payload.nextNumber === 0,
-    "У ГКА должна открываться очередь указов с нумерацией от №000.");
+  const promotionQueue = await request("/api/promotion-queue");
+  check(promotionQueue.status === 200 && Array.isArray(promotionQueue.payload.candidates) &&
+    Array.isArray(promotionQueue.payload.completed),
+  "У ГКА должны открываться очередь игровых повышений и история.");
   const giveaway = await request("/api/giveaway");
   check(giveaway.status === 200 && giveaway.payload.prize === 300000 &&
     giveaway.payload.pointsPerReport?.call === 1 && giveaway.payload.pointsPerReport?.bail === 2,

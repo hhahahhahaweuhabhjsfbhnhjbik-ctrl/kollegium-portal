@@ -110,8 +110,7 @@ let auditRequiredReports = [];
 let auditHistoricalRecords = [];
 let auditCareerApplications = [];
 let promotionPracticeState = null;
-let promotionDecreeState = null;
-let promotionDecreeManualEntries = [];
+let promotionQueueState = null;
 let discordDmEnabled = true;
 let discordSettings = null;
 let aiLawsAnswer = "";
@@ -744,7 +743,7 @@ async function navigate(name) {
     awards: loadAwards,
     rating: loadRating,
     audit: loadAudit,
-    decrees: loadPromotionDecrees,
+    decrees: loadPromotionQueue,
     giveaway: loadGiveaway,
     reports: loadReports
   };
@@ -2457,206 +2456,45 @@ async function loadAppeals() {
   }
 }
 
-function getPromotionDecreeSelection() {
-  const manualEntries = $$("[data-decree-manual-entry]", $("#promotion-decree-manual-entries"))
-    .filter((entry) => $("[data-decree-manual-select]", entry).checked)
-    .map((entry) => ({
-      userId: Number(entry.dataset.userId),
-      characterName: $("[data-decree-manual-name]", entry).value.trim(),
-      passportId: $("[data-decree-manual-passport]", entry).value.trim(),
-      fromRole: entry.dataset.fromRole,
-      toRole: entry.dataset.toRole
-    }));
-  const manualUserIds = new Set(manualEntries.map((entry) => entry.userId));
-  const selected = $$("[data-decree-entry]:checked", $("#promotion-decree-candidates"))
-    .filter((checkbox) => {
-      const candidate = promotionDecreeState?.candidates?.find((entry) =>
-        Number(entry.applicationId) === Number(checkbox.value));
-      return !candidate || !manualUserIds.has(Number(candidate.userId));
-    });
-  const applicationIds = selected.map((checkbox) => Number(checkbox.value));
-  const passports = {};
-  for (const id of applicationIds) {
-    passports[String(id)] = $(`[data-decree-passport="${id}"]`, $("#promotion-decree-candidates")).value.trim();
-  }
-  return { applicationIds, passports, manualEntries };
-}
-
-function updatePromotionDecreeTargetRole() {
-  const fromRole = $("#promotion-decree-manual-from-role").value;
-  const transitions = (promotionDecreeState?.roleTransitions || [])
-    .filter((item) => item.fromRole === fromRole);
-  $("#promotion-decree-manual-to-role").innerHTML = transitions
-    .map((item) => `<option value="${escapeHtml(item.toRole)}">${escapeHtml(item.toRole)}</option>`)
-    .join("");
-}
-
-function updatePromotionDecreeSourceRole(memberId = $("#promotion-decree-manual-user").value) {
-  const member = (promotionDecreeState?.members || [])
-    .find((item) => Number(item.userId) === Number(memberId));
-  const transitions = promotionDecreeState?.roleTransitions || [];
-  const defaultTransition = transitions.find((item) => item.fromRole === member?.role) || transitions[0];
-  if (defaultTransition) $("#promotion-decree-manual-from-role").value = defaultTransition.fromRole;
-  updatePromotionDecreeTargetRole();
-}
-
-function renderPromotionDecreeManualEntries() {
-  const container = $("#promotion-decree-manual-entries");
-  container.innerHTML = promotionDecreeManualEntries.length
-    ? promotionDecreeManualEntries.map((entry) => `<article class="promotion-decree-manual-entry"
-        data-decree-manual-entry data-user-id="${Number(entry.userId)}"
-        data-from-role="${escapeHtml(entry.fromRole)}" data-to-role="${escapeHtml(entry.toRole)}">
-        <label class="promotion-decree-candidate-select">
-          <input type="checkbox" data-decree-manual-select checked>
-          <span><strong>${escapeHtml(entry.displayName)}</strong>
-            <small>Добавлено вручную · ${escapeHtml(entry.fromRole)} → ${escapeHtml(entry.toRole)}</small></span>
-        </label>
-        <button class="text-button" type="button" data-action="remove-manual-decree-entry">Убрать</button>
-        <label class="promotion-decree-passport">Имя персонажа
-          <input class="input" type="text" maxlength="100" data-decree-manual-name
-            value="${escapeHtml(entry.characterName)}" placeholder="Укажите имя персонажа">
-        </label>
-        <label class="promotion-decree-passport">Номер паспорта
-          <input class="input" type="text" maxlength="40" data-decree-manual-passport
-            value="${escapeHtml(entry.passportId)}" placeholder="Укажите номер паспорта">
-        </label>
-      </article>`).join("")
-    : `<p class="text-muted">Сотрудники вручную ещё не добавлены.</p>`;
-}
-
-function renderPromotionDecreeCandidates(data) {
-  promotionDecreeState = data;
-  promotionDecreeManualEntries = [];
-  const number = String(Number(data.nextNumber || 0)).padStart(3, "0");
-  $("#promotion-decree-number").textContent = `Следующий №${number}`;
+function renderPromotionQueue(data) {
+  promotionQueueState = data;
   const candidates = data.candidates || [];
-  const members = data.members || [];
-  $("#promotion-decree-candidates").innerHTML = candidates.length
-    ? candidates.map((entry) => `<article class="promotion-decree-candidate">
-        <label class="promotion-decree-candidate-select">
-          <input type="checkbox" data-decree-entry value="${Number(entry.applicationId)}"
-            ${entry.approvedForDecree ? "checked" : "disabled"}>
-          <span><strong>${escapeHtml(entry.characterName)}</strong><small>Заявка #${Number(entry.applicationId)} · ${escapeHtml(entry.fromRole)} → ${escapeHtml(entry.toRole)}${entry.approvedForDecree ? "" : " · Ожидает одобрения повышения"}</small></span>
-        </label>
-        <label class="promotion-decree-passport">Номер паспорта
-          <input class="input" type="text" maxlength="40" data-decree-passport="${Number(entry.applicationId)}"
-            value="${escapeHtml(entry.passportId)}" placeholder="Укажите номер паспорта"
-            ${entry.approvedForDecree ? "" : "disabled"}>
-        </label>
+  $("#promotion-queue-candidates").innerHTML = candidates.length
+    ? candidates.map((entry) => `<article class="promotion-queue-card">
+        <div class="promotion-queue-entry">
+          <strong>${escapeHtml(entry.characterName || entry.displayName)}</strong>
+          <span>${escapeHtml(entry.displayName)} · ${escapeHtml(entry.fromRole)} → ${escapeHtml(entry.toRole)}</span>
+          <small>${escapeHtml(entry.reason)} · заявка #${Number(entry.applicationId)}${entry.passportId ? ` · паспорт ${escapeHtml(entry.passportId)}` : ""}</small>
+        </div>
+        <button class="btn btn-gold" type="button" data-action="complete-in-game-promotion"
+          data-id="${Number(entry.applicationId)}">Повысил в игре</button>
       </article>`).join("")
-    : emptyState("Новых повышений или прошедших обзвон заявок для указа пока нет.");
-  $("#promotion-decree-manual-user").innerHTML = members.length
-    ? `<option value="">Выберите сотрудника</option>${members.map((member) =>
-      `<option value="${Number(member.userId)}">${escapeHtml(member.displayName)} · ${escapeHtml(member.role)}</option>`
-    ).join("")}`
-    : `<option value="">Нет активных сотрудников для повышения</option>`;
-  const transitions = data.roleTransitions || [];
-  const sourceRoles = [...new Set(transitions.map((item) => item.fromRole))];
-  $("#promotion-decree-manual-from-role").innerHTML = sourceRoles.map((role) =>
-    `<option value="${escapeHtml(role)}">${escapeHtml(role)}</option>`
-  ).join("");
-  updatePromotionDecreeSourceRole();
-  $("#promotion-decree-manual-user").disabled = members.length === 0;
-  $('[data-action="add-manual-decree-entry"]').disabled = members.length === 0;
-  renderPromotionDecreeManualEntries();
-  $("#promotion-decree-history").innerHTML = (data.history || []).length
-    ? `<ul>${data.history.map((item) =>
-      `<li>Указ №${String(Number(item.decree_number)).padStart(3, "0")} · ${Number(item.item_count)} записей · ${escapeHtml(item.sent_at)}</li>`
+    : emptyState("Сейчас нет одобренных повышений для выполнения в игре.");
+  $("#promotion-queue-history").innerHTML = (data.completed || []).length
+    ? `<ul>${data.completed.map((entry) =>
+      `<li><strong>${escapeHtml(entry.character_name)}</strong> · ${escapeHtml(entry.from_role)} → ${escapeHtml(entry.to_role)} · ${escapeHtml(entry.completed_at)} · отметил: ${escapeHtml(entry.completed_by_name)}</li>`
     ).join("")}</ul>`
-    : `<p class="text-muted">Отправленных указов пока нет.</p>`;
-  $("#promotion-decree-preview").value = "";
-  $("#send-promotion-decree").disabled = true;
-  const approvedCount = candidates.filter((entry) => entry.approvedForDecree).length;
-  const waitingCount = candidates.length - approvedCount;
-  $("#promotion-decree-status").textContent = candidates.length
-    ? `Доступно одобренных повышений: ${approvedCount}${waitingCount ? ` · прошли обзвон и ждут одобрения: ${waitingCount}` : ""}. Можно также добавить сотрудника вручную.`
-    : "Одобренных повышений нет — при необходимости добавьте сотрудников вручную.";
+    : `<p class="text-muted">Отмеченных повышений пока нет.</p>`;
+  $("#promotion-queue-status").textContent = candidates.length
+    ? `В очереди: ${candidates.length}. Выполните повышение персонажа в игре и отметьте его кнопкой.`
+    : "Очередь пуста. Одобренные повышения появятся здесь автоматически.";
 }
 
-function addManualPromotionDecreeEntry() {
-  const userId = Number($("#promotion-decree-manual-user").value);
-  const member = (promotionDecreeState?.members || [])
-    .find((item) => Number(item.userId) === userId);
-  if (!member) throw new Error("Выберите сотрудника Коллегии.");
-  if (promotionDecreeManualEntries.some((entry) => Number(entry.userId) === userId)) {
-    throw new Error("Этот сотрудник уже добавлен в указ.");
-  }
-  const fromRole = $("#promotion-decree-manual-from-role").value;
-  const toRole = $("#promotion-decree-manual-to-role").value;
-  const transition = (promotionDecreeState.roleTransitions || [])
-    .find((item) => item.fromRole === fromRole && item.toRole === toRole);
-  if (!transition) throw new Error("Выберите корректный переход между должностями.");
-  const approvedApplicationIds = new Set((promotionDecreeState.candidates || [])
-    .filter((entry) => Number(entry.userId) === userId)
-    .map((entry) => Number(entry.applicationId)));
-  for (const checkbox of $$("[data-decree-entry]", $("#promotion-decree-candidates"))) {
-    if (approvedApplicationIds.has(Number(checkbox.value))) checkbox.checked = false;
-  }
-  promotionDecreeManualEntries.push({
-    userId,
-    displayName: member.displayName,
-    characterName: member.characterName || "",
-    passportId: member.passportId || "",
-    fromRole: transition.fromRole,
-    toRole: transition.toRole
-  });
-  renderPromotionDecreeManualEntries();
-  invalidatePromotionDecreePreview($("#promotion-decree-manual-entries"));
-}
-
-function removeManualPromotionDecreeEntry(button) {
-  const entry = button.closest("[data-decree-manual-entry]");
-  const userId = Number(entry?.dataset.userId);
-  promotionDecreeManualEntries = promotionDecreeManualEntries
-    .filter((item) => Number(item.userId) !== userId);
-  renderPromotionDecreeManualEntries();
-  invalidatePromotionDecreePreview($("#promotion-decree-manual-entries"));
-}
-
-async function loadPromotionDecrees() {
+async function loadPromotionQueue() {
   if (!(currentUser.role === "ГКА" || currentUser.hasFullGkaAccess)) {
-    throw new Error("Указы может формировать только ГКА.");
+    throw new Error("Очередь игровых повышений доступна только ГКА.");
   }
-  renderPromotionDecreeCandidates(await api("/api/promotion-decree"));
+  renderPromotionQueue(await api("/api/promotion-queue"));
 }
 
-function invalidatePromotionDecreePreview(target) {
-  if (!target.closest("#promotion-decree-candidates, #promotion-decree-manual-entries")) return;
-  $("#promotion-decree-preview").value = "";
-  $("#send-promotion-decree").disabled = true;
-}
-
-async function previewPromotionDecree() {
-  const selection = getPromotionDecreeSelection();
-  if (!selection.applicationIds.length && !selection.manualEntries.length) {
-    throw new Error("Выберите повышение или добавьте сотрудника вручную.");
-  }
-  const preview = await api("/api/promotion-decree/preview", {
-    method: "POST",
-    body: selection
-  });
-  $("#promotion-decree-preview").value = preview.bbcode;
-  $("#send-promotion-decree").disabled = false;
-  $("#promotion-decree-status").textContent =
-    `Предпросмотр указа №${String(Number(preview.decreeNumber)).padStart(3, "0")} · записей: ${preview.count}. Проверьте текст перед отправкой.`;
-}
-
-async function sendPromotionDecree() {
-  const selection = getPromotionDecreeSelection();
-  const selectionCount = selection.applicationIds.length + selection.manualEntries.length;
-  if (!selectionCount || !$("#promotion-decree-preview").value) {
-    throw new Error("Сначала сформируйте предпросмотр указа.");
-  }
-  const number = String(Number(promotionDecreeState?.nextNumber || 0)).padStart(3, "0");
-  if (!window.confirm(`Отправить указ №${number} (${selectionCount} записей) в ваш Discord?`)) return;
-  const result = await api("/api/promotion-decree/send", {
-    method: "POST",
-    body: selection
-  });
-  notify(result.logWarning
-    ? `Указ №${result.decreeNumber} отправлен в личные сообщения Discord. Предупреждение журнала: ${result.logWarning}`
-    : `Указ №${result.decreeNumber} отправлен в личные сообщения Discord.`);
-  await loadPromotionDecrees();
+async function completeInGamePromotion(button) {
+  const applicationId = Number(button.dataset.id);
+  const entry = promotionQueueState?.candidates?.find((item) =>
+    Number(item.applicationId) === applicationId);
+  if (!entry || !window.confirm(`Подтвердить, что ${entry.characterName || entry.displayName} повышен(а) в игре: ${entry.fromRole} → ${entry.toRole}?`)) return;
+  await api(`/api/promotion-queue/${applicationId}/complete`, { method: "POST", body: {} });
+  notify("Повышение отмечено как выполненное в игре.");
+  await loadPromotionQueue();
 }
 
 async function submitAppeal() {
@@ -5575,11 +5413,8 @@ async function handleAction(button) {
   else if (action === "skip-promotion-practice-slot") await skipPromotionPracticeSlot(button);
   else if (action === "submit-promotion-practice") await submitPromotionPractice(button);
   else if (action === "answer-career-promotion-offer") await answerCareerPromotionOffer(button);
-  else if (action === "refresh-promotion-decree") await loadPromotionDecrees();
-  else if (action === "preview-promotion-decree") await previewPromotionDecree();
-  else if (action === "send-promotion-decree") await sendPromotionDecree();
-  else if (action === "add-manual-decree-entry") addManualPromotionDecreeEntry();
-  else if (action === "remove-manual-decree-entry") removeManualPromotionDecreeEntry(button);
+  else if (action === "refresh-promotion-queue") await loadPromotionQueue();
+  else if (action === "complete-in-game-promotion") await completeInGamePromotion(button);
   else if (["application-details", "assign-appeal", "close-appeal"].includes(action)) await handleAppealAction(button);
   else if (action === "select-attorney") await selectAttorney(button.dataset.id);
   else if (action === "attorney-profile") await viewAttorneyProfile(button.dataset.id);
@@ -5735,19 +5570,6 @@ document.addEventListener("change", (event) => {
     renderAuditPendingApplications();
     return;
   }
-  const manualMember = event.target.closest("#promotion-decree-manual-user");
-  if (manualMember) {
-    updatePromotionDecreeSourceRole(manualMember.value);
-    return;
-  }
-  if (event.target.closest("#promotion-decree-manual-from-role")) {
-    updatePromotionDecreeTargetRole();
-    return;
-  }
-  if (event.target.closest("#promotion-decree-candidates, #promotion-decree-manual-entries")) {
-    invalidatePromotionDecreePreview(event.target);
-    return;
-  }
   if (event.target.closest("#activity-report-type")) {
     updateActivityReportFields();
     return;
@@ -5776,7 +5598,6 @@ document.addEventListener("input", (event) => {
     auditDraft.comment = event.target.value;
     return;
   }
-  if (event.target instanceof Element) invalidatePromotionDecreePreview(event.target);
 });
 
 $("#login-form").addEventListener("submit", (event) => {

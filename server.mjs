@@ -970,6 +970,20 @@ function createDatabase(dbPath) {
       from_role TEXT NOT NULL,
       to_role TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS in_game_promotion_completions (
+      id INTEGER PRIMARY KEY,
+      application_id INTEGER UNIQUE REFERENCES applications(id) ON DELETE SET NULL,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      character_name TEXT NOT NULL,
+      passport_id TEXT NOT NULL DEFAULT '',
+      from_role TEXT NOT NULL,
+      to_role TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      completed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      completed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS in_game_promotion_completed_at_idx
+      ON in_game_promotion_completions(completed_at DESC);
     CREATE TABLE IF NOT EXISTS application_messages (
       id INTEGER PRIMARY KEY,
       application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
@@ -3266,59 +3280,6 @@ function getCareerPromotionReadiness(db, item) {
   return { ready: true, reason: "" };
 }
 
-const promotionDecreeRoleTitles = Object.freeze({
-  "Стажер КА": "Стажёр Коллегии адвокатов",
-  "Юрист": "Юрист Коллегии адвокатов",
-  "Адвокат": "Адвокат Коллегии адвокатов",
-  "Ст.Адвокат": "Старший адвокат Коллегии адвокатов",
-  "ЗГКА": "Заместитель главы Коллегии адвокатов"
-});
-const promotionDecreeRoles = Object.keys(promotionDecreeRoleTitles);
-
-function escapeDecreeText(value) {
-  return String(value || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ")
-    .trim().replaceAll("&", "&amp;").replaceAll("[", "&#91;").replaceAll("]", "&#93;");
-}
-
-function buildPromotionDecree(entries, decreeNumber, date = new Date()) {
-  const dateParts = new Intl.DateTimeFormat("ru-RU", {
-    day: "numeric", month: "long", year: "numeric", timeZone: "UTC"
-  }).formatToParts(date);
-  const dateValue = (type) => dateParts.find((part) => part.type === type)?.value || "";
-  const dateText = `${dateValue("day")} ${dateValue("month")} ${dateValue("year")} г.`;
-  const numberText = String(decreeNumber).padStart(3, "0");
-  const appointments = entries.map((entry, index) =>
-    `[INDENT][SIZE=5][FONT=times new roman]${index + 1}. Повысить ${escapeDecreeText(entry.characterName)} ` +
-    `(н.п.${escapeDecreeText(entry.passportId)}) с должности ` +
-    `${escapeDecreeText(promotionDecreeRoleTitles[entry.fromRole] || entry.fromRole)} на должность ` +
-    `${escapeDecreeText(promotionDecreeRoleTitles[entry.toRole] || entry.toRole)}, ` +
-    `Коллегия адвокатов штата Сан-Андреас.[/FONT][/SIZE][/INDENT]`
-  );
-  return `[TABLE width="100%"]
-[TR]
-[td][CENTER][SIZE=5][FONT=times new roman]
-[ATTACH type="full" alt="Frame 250.png"]3315458[/ATTACH][/FONT][/SIZE]
-[B][SIZE=5]ГУБЕРНАТОР ШТАТА САН-АНДРЕАС
-[ATTACH type="full" alt="gov.png"]3315459[/ATTACH][/SIZE][/B]
-[SIZE=5][FONT=times new roman]
-[B]У К А З[/B][/FONT][/SIZE][/CENTER]
-[FONT=times new roman][CENTER][SIZE=5]от ${dateText} №${numberText}
-г. Лос-Сантос[/SIZE][/CENTER][/FONT]
-[INDENT=2][/INDENT]
-[INDENT=2][FONT=times new roman][SIZE=5]Руководствуясь своими полномочиями и действующим законодательством штата Сан-Андреас,[/SIZE][/FONT]
-
-[B]п о с т а н о в л я ю:[/B][/INDENT]
-${appointments.join("\n")}
-[INDENT][SIZE=5][FONT=times new roman]${appointments.length + 1}. Настоящий указ вступает в законную силу с момента его подписания и публикации на портале штата.[/FONT][/SIZE][/INDENT]
-
-[CENTER][ATTACH type="full" alt="gov.png"]3315460[/ATTACH][SIZE=5][FONT=times new roman]
-Губернатор штата Сан-Андреас
-[B]Haru Ness[/B]
-[IMG width="297px" size="272x58"]https://imgur.com/xYtykp4.png[/IMG][/FONT][/SIZE][/CENTER][/td]
-[/TR]
-[/TABLE]`;
-}
-
 function extractLawContext(query, lawFiles) {
   const terms = [...new Set(String(query).toLocaleLowerCase("ru")
     .replace(/[^\p{L}\p{N}\s.]/gu, " ")
@@ -3829,19 +3790,15 @@ export function createPortalServer(options = {}) {
     return Promise.all(recipients.map(({ id }) => notifyPortalUser({ userId: id, ...payload })));
   }
 
-  let promotionDecreeSending = false;
-  function getPromotionDecreeCandidates() {
-    const state = db.prepare("SELECT first_application_id, next_number FROM promotion_decree_state WHERE id = 1").get();
+  function getInGamePromotionCandidates() {
+    const state = db.prepare("SELECT first_application_id FROM promotion_decree_state WHERE id = 1").get();
     const rows = db.prepare(`SELECT a.*, u.display_name
       FROM applications a JOIN users u ON u.id = a.user_id
-      WHERE a.id > ? AND (
-        a.status = 'approved' OR
-        (a.status = 'pending' AND a.type = 'exam' AND a.stage_role = 'Юрист')
-      )
+      WHERE a.id > ? AND a.status = 'approved'
         AND NOT EXISTS (
           SELECT 1 FROM promotion_decree_items i WHERE i.application_id = a.id
         )
-      ORDER BY a.reviewed_at, a.id`)
+      ORDER BY a.reviewed_at DESC, a.id DESC`)
       .all(state.first_application_id);
     const admissions = new Map();
     for (const admission of db.prepare(`SELECT user_id, passport_id, promotion_data_json
@@ -3849,19 +3806,33 @@ export function createPortalServer(options = {}) {
       ORDER BY reviewed_at DESC, id DESC`).all()) {
       if (!admissions.has(Number(admission.user_id))) admissions.set(Number(admission.user_id), admission);
     }
+    const completedApplications = new Set(db.prepare(`SELECT application_id
+      FROM in_game_promotion_completions WHERE application_id IS NOT NULL`).all()
+      .map((item) => Number(item.application_id)));
+    const seenTransitions = new Set();
     const candidates = [];
     for (const item of rows) {
       const promotionData = parseStoredJson(item.promotion_data_json, "отчёт о повышении");
       let fromRole = "";
+      let reason = "Повышение одобрено руководством";
       if (isLawyerCareerPromotion(item, promotionData) && promotionData.interviewDecision === "passed") {
         fromRole = item.stage_role;
+        reason = "Успешно прошёл обзвон на адвоката";
       } else if (isCareerPracticeApplication(item) && careerPracticeSubmitted(item)) {
         fromRole = item.stage_role;
+        reason = item.stage_role === "Стажер КА" && promotionData.traineeLearningVersion === 1
+          ? "Прошёл маршрут «Мой путь», повышение одобрено"
+          : "Повышение одобрено руководством";
       } else if (item.type === "promotion" && ["Ст.Адвокат", "ЗГКА"].includes(item.requested_role)) {
         fromRole = item.requested_role === "ЗГКА" ? "Ст.Адвокат" : "Адвокат";
       } else {
         continue;
       }
+      const toRole = item.requested_role || nextRank[fromRole];
+      const transitionKey = `${item.user_id}:${fromRole}:${toRole}`;
+      if (!fromRole || !toRole || seenTransitions.has(transitionKey)) continue;
+      seenTransitions.add(transitionKey);
+      if (completedApplications.has(Number(item.id))) continue;
       const admission = admissions.get(Number(item.user_id));
       const admissionData = admission
         ? parseStoredJson(admission.promotion_data_json, "заявка на вступление")
@@ -3869,112 +3840,15 @@ export function createPortalServer(options = {}) {
       candidates.push({
         applicationId: Number(item.id),
         userId: Number(item.user_id),
-        characterName: String(admissionData.gtaName || item.display_name || "").trim(),
+        displayName: item.display_name,
+        characterName: String(admissionData.gtaName || item.character_name || item.display_name || "").trim(),
         passportId: String(admission?.passport_id || item.passport_id || "").trim(),
         fromRole,
-        toRole: item.requested_role || nextRank[item.stage_role],
-        approvedForDecree: item.status === "approved",
-        reviewedAt: item.reviewed_at || ""
+        toRole,
+        reason
       });
     }
-    return { nextNumber: Number(state.next_number), candidates };
-  }
-
-  function getPromotionDecreeMembers() {
-    const admissions = new Map();
-    for (const admission of db.prepare(`SELECT user_id, passport_id, promotion_data_json
-      FROM applications WHERE type = 'employment' AND status = 'approved'
-      ORDER BY reviewed_at DESC, id DESC`).all()) {
-      if (!admissions.has(Number(admission.user_id))) {
-        admissions.set(Number(admission.user_id), admission);
-      }
-    }
-    return db.prepare(`SELECT id, display_name, role FROM users
-      WHERE status = 'active' AND role IN (${Object.keys(nextRank).map(() => "?").join(",")})
-      ORDER BY display_name COLLATE NOCASE`).all(...Object.keys(nextRank)).map((member) => {
-      const admission = admissions.get(Number(member.id));
-      const admissionData = admission
-        ? parseStoredJson(admission.promotion_data_json, "заявка на вступление")
-        : {};
-      return {
-        userId: Number(member.id),
-        displayName: member.display_name,
-        role: member.role,
-        characterName: String(admissionData.gtaName || member.display_name || "").trim(),
-        passportId: String(admission?.passport_id || "").trim()
-      };
-    });
-  }
-
-  function resolvePromotionDecreeSelection(rawIds, rawPassports = {}, rawManualEntries = []) {
-    if (!Array.isArray(rawIds) || !Array.isArray(rawManualEntries) ||
-        rawIds.length + rawManualEntries.length < 1 || rawIds.length + rawManualEntries.length > 100) {
-      throw new HttpError(400, "Выберите или добавьте от 1 до 100 сотрудников для указа.");
-    }
-    const ids = rawIds.map(Number);
-    if (ids.some((id) => !Number.isSafeInteger(id) || id < 1) || new Set(ids).size !== ids.length) {
-      throw new HttpError(400, "Список повышений содержит некорректные или повторяющиеся заявки.");
-    }
-    if (!rawPassports || typeof rawPassports !== "object" || Array.isArray(rawPassports)) {
-      throw new HttpError(400, "Некорректные номера паспортов указа.");
-    }
-    const available = new Map(getPromotionDecreeCandidates().candidates.map((entry) => [entry.applicationId, entry]));
-    const selected = ids.map((id) => {
-      const entry = available.get(id);
-      if (!entry) throw new HttpError(409, `Повышение по заявке #${id} уже недоступно для указа.`);
-      if (!entry.approvedForDecree) {
-        throw new HttpError(409, `Повышение по заявке #${id} ещё не одобрено.`);
-      }
-      const passportId = Object.hasOwn(rawPassports, String(id))
-        ? String(rawPassports[String(id)] || "").trim()
-        : entry.passportId;
-      if (passportId.length > 40) throw new HttpError(400, "Номер паспорта не должен превышать 40 символов.");
-      if (!entry.characterName || !passportId) {
-        throw new HttpError(409, `Укажите имя персонажа и номер паспорта для заявки #${id}.`);
-      }
-      return { ...entry, passportId };
-    });
-    const selectedUsers = new Set(selected.map((entry) => entry.userId));
-    if (selectedUsers.size !== selected.length) {
-      throw new HttpError(400, "В одном указе нельзя дважды повысить одного сотрудника.");
-    }
-    const manualUsers = new Set();
-    const manual = rawManualEntries.map((rawEntry) => {
-      const entry = requireObject(rawEntry);
-      const userId = Number(entry.userId);
-      if (!Number.isSafeInteger(userId) || userId < 1 || manualUsers.has(userId)) {
-        throw new HttpError(400, "Укажите каждого сотрудника в указе только один раз.");
-      }
-      manualUsers.add(userId);
-      const member = db.prepare(`SELECT id FROM users
-        WHERE id = ? AND status = 'active' AND role IN (${Object.keys(nextRank).map(() => "?").join(",")})`)
-        .get(userId, ...Object.keys(nextRank));
-      if (!member) throw new HttpError(409, "Выберите действующего сотрудника Коллегии.");
-      const fromRole = String(entry.fromRole || "").trim();
-      const toRole = String(entry.toRole || "").trim();
-      const fromRoleIndex = promotionDecreeRoles.indexOf(fromRole);
-      const toRoleIndex = promotionDecreeRoles.indexOf(toRole);
-      if (fromRoleIndex < 0 || toRoleIndex <= fromRoleIndex) {
-        throw new HttpError(400, "Выберите повышение на должность выше текущей.");
-      }
-      const characterName = String(entry.characterName || "").trim();
-      const passportId = String(entry.passportId || "").trim();
-      if (characterName.length < 2 || characterName.length > 100) {
-        throw new HttpError(400, "Имя персонажа должно содержать от 2 до 100 символов.");
-      }
-      if (!passportId || passportId.length > 40) {
-        throw new HttpError(400, "Укажите номер паспорта длиной не более 40 символов.");
-      }
-      return {
-        applicationId: null,
-        userId,
-        characterName,
-        passportId,
-        fromRole,
-        toRole
-      };
-    });
-    return [...selected.filter((entry) => !manualUsers.has(entry.userId)), ...manual];
+    return candidates;
   }
 
   let calendarReminderInProgress = false;
@@ -6516,90 +6390,35 @@ ${examples}
           return res.end(image.image_content);
         }
 
-        if (pathname === "/api/promotion-decree" && req.method === "GET") {
-          if (!hasGkaAccess(user)) throw new HttpError(403, "Указы может формировать только ГКА.");
-          const { nextNumber, candidates } = getPromotionDecreeCandidates();
-          const roleTransitions = promotionDecreeRoles.slice(0, -1).flatMap((fromRole, index) =>
-            promotionDecreeRoles.slice(index + 1).map((toRole) => ({ fromRole, toRole })));
-          const history = db.prepare(`SELECT d.id, d.decree_number, d.sent_at, COUNT(i.id) AS item_count
-            FROM promotion_decrees d LEFT JOIN promotion_decree_items i ON i.decree_id = d.id
-            GROUP BY d.id ORDER BY d.id DESC LIMIT 20`).all();
+        if (pathname === "/api/promotion-queue" && req.method === "GET") {
+          if (!hasGkaAccess(user)) throw new HttpError(403, "Очередь игровых повышений доступна только ГКА.");
+          const completed = db.prepare(`SELECT p.id, p.application_id, p.user_id, p.character_name,
+              p.passport_id, p.from_role, p.to_role, p.reason, p.completed_at,
+              COALESCE(marker.display_name, '—') AS completed_by_name
+            FROM in_game_promotion_completions p
+            LEFT JOIN users marker ON marker.id = p.completed_by
+            ORDER BY p.completed_at DESC, p.id DESC LIMIT 100`).all();
           return sendJson(res, 200, {
-            nextNumber, candidates, members: getPromotionDecreeMembers(), roleTransitions, history
+            candidates: getInGamePromotionCandidates(),
+            completed
           });
         }
 
-        if (pathname === "/api/promotion-decree/preview" && req.method === "POST") {
-          if (!hasGkaAccess(user)) throw new HttpError(403, "Указы может формировать только ГКА.");
-          const body = await readJson(req);
-          const entries = resolvePromotionDecreeSelection(body.applicationIds, body.passports, body.manualEntries);
-          const { nextNumber } = getPromotionDecreeCandidates();
-          return sendJson(res, 200, {
-            decreeNumber: nextNumber,
-            count: entries.length,
-            bbcode: buildPromotionDecree(entries, nextNumber),
-            entries
-          });
-        }
-
-        if (pathname === "/api/promotion-decree/send" && req.method === "POST") {
-          if (!hasGkaAccess(user)) throw new HttpError(403, "Указы может формировать только ГКА.");
-          if (promotionDecreeSending) throw new HttpError(409, "Указ уже отправляется. Подождите завершения.");
-          if (!discord.botToken) throw new HttpError(503, "Discord-бот не настроен на сервере.");
-          if (!/^\d{15,22}$/.test(user.discord_id || "")) {
-            throw new HttpError(409, "Привяжите Discord в профиле, чтобы получить указ в личные сообщения.");
-          }
-          const body = await readJson(req);
-          const entries = resolvePromotionDecreeSelection(body.applicationIds, body.passports, body.manualEntries);
-          const { nextNumber } = getPromotionDecreeCandidates();
-          const bbcode = buildPromotionDecree(entries, nextNumber);
-          promotionDecreeSending = true;
-          try {
-            const decreeNumber = String(nextNumber).padStart(3, "0");
-            const warning = await sendDiscordDirectMessage(
-              user.discord_id,
-              user,
-              user.discord_avatar_url,
-              `Указ №${decreeNumber} сформирован`,
-              `В указ включено повышений: ${entries.length}. BBCode приложен файлом для копирования.`,
-              {
-                token: discord.botToken,
-                fetchImpl: discordFetch,
-                content: `Указ №${decreeNumber} · Коллегия адвокатов`,
-                file: {
-                  name: `ukaz-${decreeNumber}.txt`,
-                  content: Buffer.from(bbcode, "utf8"),
-                  contentType: "text/plain; charset=utf-8"
-                }
-              }
-            );
-            if (warning) throw new HttpError(502, warning);
-            db.exec("BEGIN IMMEDIATE");
-            try {
-              const inserted = db.prepare(`INSERT INTO promotion_decrees
-                (decree_number, bbcode, sent_by) VALUES (?, ?, ?)`)
-                .run(nextNumber, bbcode, user.id);
-              const decreeId = Number(inserted.lastInsertRowid);
-              const insertItem = db.prepare(`INSERT INTO promotion_decree_items
-                (decree_id, application_id, user_id, character_name, passport_id, from_role, to_role)
-                VALUES (?, ?, ?, ?, ?, ?, ?)`);
-              for (const entry of entries) {
-                insertItem.run(decreeId, entry.applicationId || null, entry.userId || null,
-                  entry.characterName, entry.passportId, entry.fromRole, entry.toRole);
-              }
-              db.prepare("UPDATE promotion_decree_state SET next_number = next_number + 1 WHERE id = 1")
-                .run();
-              db.exec("COMMIT");
-            } catch (error) {
-              db.exec("ROLLBACK");
-              throw error;
-            }
-            const logWarning = await deliverWebhook(webhooks.logs, `Указ №${decreeNumber} отправлен`,
-              `${user.display_name} сформировал указ о повышении (${entries.length} записей).`);
-            return sendJson(res, 200, { ok: true, decreeNumber, count: entries.length, logWarning });
-          } finally {
-            promotionDecreeSending = false;
-          }
+        const inGamePromotionCompletion = pathname.match(/^\/api\/promotion-queue\/(\d+)\/complete$/);
+        if (inGamePromotionCompletion && req.method === "POST") {
+          if (!hasGkaAccess(user)) throw new HttpError(403, "Отмечать игровые повышения может только ГКА.");
+          const applicationId = Number(inGamePromotionCompletion[1]);
+          const candidate = getInGamePromotionCandidates()
+            .find((entry) => entry.applicationId === applicationId);
+          if (!candidate) throw new HttpError(409, "Повышение уже отмечено или больше не доступно.");
+          const inserted = db.prepare(`INSERT INTO in_game_promotion_completions
+            (application_id, user_id, character_name, passport_id, from_role, to_role, reason, completed_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT DO NOTHING`)
+            .run(candidate.applicationId, candidate.userId, candidate.characterName,
+              candidate.passportId, candidate.fromRole, candidate.toRole, candidate.reason, user.id);
+          if (!inserted.changes) throw new HttpError(409, "Это повышение уже отмечено как выполненное.");
+          return sendJson(res, 200, { ok: true, applicationId });
         }
 
         if (pathname === "/api/applications" && req.method === "GET") {

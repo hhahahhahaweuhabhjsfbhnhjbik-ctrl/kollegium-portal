@@ -679,43 +679,32 @@ html, body {
 .promotion-practice-checklist { margin-bottom: 12px; }
 .career-practice-evidence a, .promotion-practice-proof a { color: var(--accent-gold); }
 .promotion-practice-panel { margin-bottom: 28px; padding: 20px; border: 1px solid var(--border-accent); border-radius: var(--radius-lg); background: linear-gradient(135deg, rgba(201, 162, 39, .1), rgba(201, 162, 39, .025) 55%, var(--bg-body)); }
-.promotion-practice-heading, .promotion-decree-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.promotion-practice-heading h2, .promotion-decree-heading h2 { margin: 9px 0 5px; font-size: 19px; font-weight: 800; }
-.promotion-practice-heading p, .promotion-decree-heading p { max-width: 760px; margin: 0; }
-.promotion-practice-status, .promotion-decree-status { margin: 16px 0 10px; padding: 11px 13px; border-radius: var(--radius-sm); color: var(--text-secondary); background: rgba(255, 255, 255, .035); font-size: 12px; line-height: 1.5; }
+.promotion-practice-heading, .promotion-queue-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.promotion-practice-heading h2, .promotion-queue-heading h2 { margin: 9px 0 5px; font-size: 19px; font-weight: 800; }
+.promotion-practice-heading p, .promotion-queue-heading p { max-width: 760px; margin: 0; }
+.promotion-practice-status, .promotion-queue-status { margin: 16px 0 10px; padding: 11px 13px; border-radius: var(--radius-sm); color: var(--text-secondary); background: rgba(255, 255, 255, .035); font-size: 12px; line-height: 1.5; }
 .promotion-practice-slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .promotion-practice-slot { display: grid; align-content: start; gap: 10px; padding: 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-body); }
 .promotion-practice-slot.is-skipped { border-style: dashed; opacity: .8; }
 .promotion-practice-slot-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .promotion-practice-slot-heading h3 { margin: 0; font-size: 13px; }
-.promotion-practice-slot label, .promotion-decree-passport, .promotion-decree-preview-label { display: grid; gap: 6px; color: var(--text-secondary); font-size: 11px; font-weight: 700; }
-.promotion-practice-slot-actions, .promotion-practice-submit, .promotion-decree-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.promotion-practice-slot label { display: grid; gap: 6px; color: var(--text-secondary); font-size: 11px; font-weight: 700; }
+.promotion-practice-slot-actions, .promotion-practice-submit, .promotion-queue-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .promotion-practice-slot-actions .btn { flex: 1 1 120px; justify-content: center; }
 .promotion-practice-skipped, .promotion-practice-proof { margin: 0; color: var(--text-muted); font-size: 11px; }
 .promotion-practice-proof { display: flex; flex-wrap: wrap; gap: 6px; }
 .promotion-practice-submit { justify-content: space-between; margin-top: 14px; }
 .promotion-practice-submit p { margin: 0; font-size: 12px; }
-.promotion-decree-panel { display: grid; gap: 14px; }
-.promotion-decree-candidates { display: grid; gap: 9px; }
-.promotion-decree-candidate { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, .4fr); align-items: center; gap: 14px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-body); }
-.promotion-decree-manual { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: rgba(255, 255, 255, .02); }
-.promotion-decree-manual h3 { margin: 0 0 4px; font-size: 13px; }
-.promotion-decree-manual p { margin: 0; font-size: 11px; }
-.promotion-decree-manual-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: end; gap: 9px; }
-.promotion-decree-manual-form label { display: grid; gap: 6px; color: var(--text-secondary); font-size: 11px; font-weight: 700; }
-.promotion-decree-manual-entries { display: grid; gap: 9px; }
-.promotion-decree-manual-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 14px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-body); }
-.promotion-decree-manual-entry .promotion-decree-passport { min-width: 0; }
-.promotion-decree-manual-entry .input { min-width: 0; }
-.promotion-decree-candidate-select { display: flex; align-items: flex-start; gap: 10px; color: var(--text-primary); cursor: pointer; }
-.promotion-decree-candidate-select input { margin-top: 3px; accent-color: var(--accent-gold); }
-.promotion-decree-candidate-select span { display: grid; gap: 4px; }
-.promotion-decree-candidate-select small { color: var(--text-muted); font-size: 11px; }
-.promotion-decree-actions { justify-content: flex-end; }
-.promotion-decree-preview { min-height: 260px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; line-height: 1.5; }
-.promotion-decree-history { padding-top: 12px; border-top: 1px solid var(--border-subtle); }
-.promotion-decree-history h3 { margin: 0 0 8px; font-size: 13px; }
-.promotion-decree-history ul { display: grid; gap: 6px; margin: 0; padding-left: 18px; color: var(--text-muted); font-size: 11px; }
+.promotion-queue-panel { display: grid; gap: 14px; }
+.promotion-queue-candidates { display: grid; gap: 9px; }
+.promotion-queue-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-body); }
+.promotion-queue-entry { display: grid; gap: 4px; min-width: 0; }
+.promotion-queue-entry span { color: var(--text-secondary); font-size: 12px; }
+.promotion-queue-entry small { color: var(--text-muted); font-size: 11px; }
+.promotion-queue-actions { justify-content: flex-end; }
+.promotion-queue-history { padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.promotion-queue-history h3 { margin: 0 0 8px; font-size: 13px; }
+.promotion-queue-history ul { display: grid; gap: 6px; margin: 0; padding-left: 18px; color: var(--text-muted); font-size: 11px; }
 .laws-list { display: flex; flex-direction: column; gap: 10px; }
 .laws-subtabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
 .photozot-tabs { display: flex; gap: 7px; margin: 8px 0 14px; overflow-x: auto; padding: 2px 1px 5px; }
@@ -768,15 +757,13 @@ html, body {
   .audit-table-toolbar { align-items: stretch; flex-direction: column; }
   .audit-search { width: 100%; }
   .lawsuit-form, .lawsuit-editor, .audit-reprimand-form { grid-template-columns: 1fr; }
-  .promotion-decree-manual-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lawsuit-editor > label, .lawsuit-editor > label:nth-child(3), .lawsuit-editor > .lawsuit-fields, .lawsuit-editor > .form-actions { grid-column: 1; }
   .rp-practice-controls { grid-template-columns: 1fr; }
   .rp-level-button { min-height: 96px; }
-  .promotion-practice-heading, .promotion-decree-heading { align-items: flex-start; flex-direction: column; }
-  .promotion-practice-slots, .promotion-decree-candidate, .promotion-decree-manual-entry,
-  .promotion-decree-manual-form { grid-template-columns: 1fr; }
+  .promotion-practice-heading, .promotion-queue-heading { align-items: flex-start; flex-direction: column; }
+  .promotion-practice-slots, .promotion-queue-card { grid-template-columns: 1fr; }
   .promotion-practice-submit { align-items: stretch; flex-direction: column; }
-  .promotion-practice-submit .btn, .promotion-decree-actions .btn { width: 100%; justify-content: center; }
+  .promotion-practice-submit .btn, .promotion-queue-actions .btn, .promotion-queue-card .btn { width: 100%; justify-content: center; }
   .rp-phone-launch { align-items: stretch; flex-direction: column; }
   .rp-phone-overlay { padding: 6px; }
   .rp-phone-shell { width: min(540px, 100%); height: min(900px, calc(100dvh - 12px)); min-height: 0; padding: 7px; border-radius: 32px; }

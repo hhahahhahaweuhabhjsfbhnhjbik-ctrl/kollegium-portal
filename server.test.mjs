@@ -2348,21 +2348,18 @@ test("AK UK PK seals create staged promotion requests and reset after decisions"
     assert.equal((await deputy(`/api/applications/${lawyerRequest.id}/interview-decision`, "PATCH", {
       decision: "passed"
     })).status, 200);
-    const queuedDecreeCandidate = (await head("/api/promotion-decree")).data.candidates
+    const queuedPromotion = (await head("/api/promotion-queue")).data.candidates
       .find((item) => item.applicationId === lawyerRequest.id);
-    assert.ok(queuedDecreeCandidate);
-    assert.equal(queuedDecreeCandidate.approvedForDecree, true);
+    assert.ok(queuedPromotion);
+    assert.equal(queuedPromotion.toRole, "Адвокат");
     assert.equal(db.prepare("SELECT status FROM applications WHERE id = ?").get(lawyerRequest.id).status, "approved");
     assert.equal((await candidate("/api/auth/me")).data.user.role, "Адвокат");
-    const decreePreview = await head("/api/promotion-decree/preview", "POST", {
-      applicationIds: [lawyerRequest.id],
-      passports: { [lawyerRequest.id]: "1111111" }
-    });
-    assert.equal(decreePreview.status, 200);
-    const approvedDecreeCandidate = (await head("/api/promotion-decree")).data.candidates
-      .find((item) => item.applicationId === lawyerRequest.id);
-    assert.ok(approvedDecreeCandidate);
-    assert.equal(approvedDecreeCandidate.approvedForDecree, true);
+    assert.equal((await head(`/api/promotion-queue/${lawyerRequest.id}/complete`, "POST", {})).status, 200);
+    assert.equal((await candidate("/api/auth/me")).data.user.role, "Адвокат");
+    assert.equal((await head("/api/promotion-queue")).data.candidates
+      .some((item) => item.applicationId === lawyerRequest.id), false);
+    assert.equal((await head("/api/promotion-queue")).data.completed
+      .some((item) => item.application_id === lawyerRequest.id), true);
     assert.deepEqual((await candidate("/api/exams/law-progress")).data.passedSubjects, []);
   } finally {
     server.closeAllConnections();
@@ -2371,36 +2368,16 @@ test("AK UK PK seals create staged promotion requests and reset after decisions"
   }
 });
 
-test("promotion decrees skip legacy approvals and mark only successfully sent entries", async () => {
-  let sentDecree = "";
-  let sentFileName = "";
-  let failDiscordMessage = false;
-  const server = createPortalServer({
-    dbPath: ":memory:",
-    cookieSecure: false,
-    discordBotToken: "test-token",
-    discordFetch: async (url, options) => {
-      if (url.endsWith("/users/@me/channels")) {
-        return new Response(JSON.stringify({ id: "111111111111111111" }), { status: 200 });
-      }
-      if (url.endsWith("/channels/111111111111111111/messages")) {
-        const file = options.body.get("files[0]");
-        sentFileName = file.name;
-        sentDecree = await file.text();
-        if (failDiscordMessage) return new Response(JSON.stringify({ message: "DM unavailable" }), { status: 500 });
-        return new Response(JSON.stringify({ id: "222222222222222222" }), { status: 200 });
-      }
-      throw new Error(`Unexpected Discord request: ${url}`);
-    }
-  });
+test("in-game promotion queue excludes legacy items and completion does not change portal roles", async () => {
+  const server = createPortalServer({ dbPath: ":memory:", cookieSecure: false });
   const db = server.portalDb;
   const salt = randomBytes(16);
   const hash = scryptSync("PromotionDecreePassword!23", salt, 64, {
     N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
   });
   const passwordHash = `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`;
-  db.prepare(`INSERT INTO users (username,password_hash,display_name,role,status,discord_id)
-    VALUES (?,?,?,?,?,?)`).run("decree-head", passwordHash, "Глава", "ГКА", "active", "123456789012345678");
+  db.prepare(`INSERT INTO users (username,password_hash,display_name,role,status)
+    VALUES (?,?,?,?,?)`).run("decree-head", passwordHash, "Глава", "ГКА", "active");
   db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
     .run("decree-member", passwordHash, "Portal Name", "Юрист", "active");
   const memberId = Number(db.prepare("SELECT id FROM users WHERE username = 'decree-member'").get().id);
@@ -2416,7 +2393,7 @@ test("promotion decrees skip legacy approvals and mark only successfully sent en
     .run(memberId);
   const newPromotion = db.prepare(`INSERT INTO applications
     (user_id,type,requested_role,stage_role,career_flow,details,promotion_data_json,status,reviewed_at)
-    VALUES (?,'exam','Юрист','Стажер КА',1,'new approval','{"practiceSubmittedAt":"2026-11-25T12:00:00.000Z"}','approved','2026-11-25 12:00:00')`)
+    VALUES (?,'exam','Адвокат','Юрист',1,'new approval','{"careerPathVersion":2,"interviewDecision":"passed"}','approved','2026-11-25 12:00:00')`)
     .run(memberId);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const head = await createClient(`http://127.0.0.1:${server.address().port}`);
@@ -2425,118 +2402,32 @@ test("promotion decrees skip legacy approvals and mark only successfully sent en
     assert.equal((await head("/api/auth/login", "POST", {
       username: "decree-head", password: "PromotionDecreePassword!23"
     })).status, 200);
-    const list = await head("/api/promotion-decree");
+    const list = await head("/api/promotion-queue");
     assert.equal(list.status, 200);
-    assert.equal(list.data.nextNumber, 0);
     assert.equal(list.data.candidates.length, 1);
     assert.equal(list.data.candidates[0].applicationId, Number(newPromotion.lastInsertRowid));
     assert.equal(list.data.candidates[0].characterName, "Denny Thag");
     assert.equal(list.data.candidates[0].passportId, "1461471");
-    assert.ok(list.data.roleTransitions.some((transition) =>
-      transition.fromRole === "Юрист" && transition.toRole === "Адвокат"));
-    assert.ok(list.data.members.some((member) => member.userId === memberId && member.characterName === "Denny Thag"));
-    const preview = await head("/api/promotion-decree/preview", "POST", {
-      applicationIds: [Number(newPromotion.lastInsertRowid)]
-    });
-    assert.equal(preview.status, 200);
-    assert.match(preview.data.bbcode, /№000/);
-    assert.match(preview.data.bbcode, /Denny Thag/);
-    assert.match(preview.data.bbcode, /н\.п\.1461471/);
-    assert.match(preview.data.bbcode, /с должности Стажёр Коллегии адвокатов на должность Юрист Коллегии адвокатов/);
-    const sent = await head("/api/promotion-decree/send", "POST", {
-      applicationIds: [Number(newPromotion.lastInsertRowid)]
-    });
-    assert.equal(sent.status, 200);
-    assert.equal(sent.data.decreeNumber, "000");
-    assert.equal(sentFileName, "ukaz-000.txt");
-    assert.equal(sentDecree, preview.data.bbcode);
-    const afterSend = await head("/api/promotion-decree");
-    assert.equal(afterSend.data.nextNumber, 1);
-    assert.equal(afterSend.data.candidates.length, 0);
-    assert.equal((await head("/api/promotion-decree/send", "POST", {
-      applicationIds: [Number(newPromotion.lastInsertRowid)]
-    })).status, 409);
-
+    assert.equal(list.data.candidates[0].fromRole, "Юрист");
+    assert.equal(list.data.candidates[0].toRole, "Адвокат");
+    assert.equal(list.data.candidates[0].reason, "Успешно прошёл обзвон на адвоката");
+    assert.equal((await head("/api/promotion-decree")).status, 404);
+    const regular = await createClient(`http://127.0.0.1:${server.address().port}`);
     db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
-      .run("decree-member-2", passwordHash, "Second Portal Name", "Юрист", "active");
-    const secondMemberId = Number(db.prepare("SELECT id FROM users WHERE username = 'decree-member-2'").get().id);
-    db.prepare(`INSERT INTO applications
-      (user_id,type,passport_id,promotion_data_json,status,reviewed_at,details)
-      VALUES (?,'employment','2222222','{"gtaName":"Second Player"}','approved','2026-11-25 12:00:00','approved employment')`)
-      .run(secondMemberId);
-    db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
-      .run("decree-manual", passwordHash, "Manual Portal Name", "Юрист", "active");
-    const manualMemberId = Number(db.prepare("SELECT id FROM users WHERE username = 'decree-manual'").get().id);
-    db.prepare(`INSERT INTO applications
-      (user_id,type,passport_id,promotion_data_json,status,reviewed_at,details)
-      VALUES (?,'employment','3333333','{"gtaName":"Manual Character"}','approved','2026-11-25 12:00:00','approved employment')`)
-      .run(manualMemberId);
-    const manualEntry = {
-      userId: manualMemberId,
-      characterName: "Manual Character",
-      passportId: "3333333",
-      fromRole: "Юрист",
-      toRole: "Адвокат"
-    };
-    const manualPreview = await head("/api/promotion-decree/preview", "POST", {
-      applicationIds: [],
-      manualEntries: [manualEntry]
-    });
-    assert.equal(manualPreview.status, 200);
-    assert.equal(manualPreview.data.decreeNumber, 1);
-    assert.match(manualPreview.data.bbcode, /Manual Character/);
-    assert.match(manualPreview.data.bbcode, /с должности Юрист Коллегии адвокатов на должность Адвокат Коллегии адвокатов/);
-    const directPromotionPreview = await head("/api/promotion-decree/preview", "POST", {
-      applicationIds: [],
-      manualEntries: [{ ...manualEntry, toRole: "Ст.Адвокат" }]
-    });
-    assert.equal(directPromotionPreview.status, 200);
-    assert.match(directPromotionPreview.data.bbcode,
-      /с должности Юрист Коллегии адвокатов на должность Старший адвокат Коллегии адвокатов/);
-    assert.equal((await head("/api/promotion-decree/preview", "POST", {
-      applicationIds: [],
-      manualEntries: [{ ...manualEntry, toRole: "Юрист" }]
-    })).status, 400);
-    const manualSent = await head("/api/promotion-decree/send", "POST", {
-      applicationIds: [],
-      manualEntries: [manualEntry]
-    });
-    assert.equal(manualSent.status, 200);
-    assert.equal(manualSent.data.decreeNumber, "001");
-    assert.deepEqual({ ...db.prepare(`SELECT user_id, character_name, passport_id, from_role, to_role
-      FROM promotion_decree_items WHERE decree_id = 2`).get() }, {
-      user_id: manualMemberId,
-      character_name: "Manual Character",
-      passport_id: "3333333",
-      from_role: "Юрист",
-      to_role: "Адвокат"
-    });
-    const secondPromotion = db.prepare(`INSERT INTO applications
-      (user_id,type,requested_role,stage_role,career_flow,details,promotion_data_json,status,reviewed_at)
-      VALUES (?,'exam','Юрист','Стажер КА',1,'new approval','{"practiceSubmittedAt":"2026-11-25T12:00:00.000Z"}','approved','2026-11-25 12:00:00')`)
-      .run(secondMemberId);
-    const manualOverridesApprovedPromotion = await head("/api/promotion-decree/preview", "POST", {
-      applicationIds: [Number(secondPromotion.lastInsertRowid)],
-      manualEntries: [{
-        userId: secondMemberId,
-        characterName: "Second Player",
-        passportId: "2222222",
-        fromRole: "Юрист",
-        toRole: "Адвокат"
-      }]
-    });
-    assert.equal(manualOverridesApprovedPromotion.status, 200);
-    assert.equal(manualOverridesApprovedPromotion.data.count, 1);
-    assert.match(manualOverridesApprovedPromotion.data.bbcode,
-      /с должности Юрист Коллегии адвокатов на должность Адвокат Коллегии адвокатов/);
-    failDiscordMessage = true;
-    assert.equal((await head("/api/promotion-decree/send", "POST", {
-      applicationIds: [Number(secondPromotion.lastInsertRowid)]
-    })).status, 502);
-    const afterFailure = await head("/api/promotion-decree");
-    assert.equal(afterFailure.data.nextNumber, 2);
-    assert.equal(afterFailure.data.candidates.length, 1);
-    assert.equal(afterFailure.data.candidates[0].applicationId, Number(secondPromotion.lastInsertRowid));
+      .run("promotion-member", passwordHash, "Участник", "Юрист", "active");
+    assert.equal((await regular("/api/auth/login", "POST", {
+      username: "promotion-member", password: "PromotionDecreePassword!23"
+    })).status, 200);
+    assert.equal((await regular("/api/promotion-queue")).status, 403);
+    assert.equal((await regular(`/api/promotion-queue/${newPromotion.lastInsertRowid}/complete`, "POST", {})).status, 403);
+    assert.equal((await head(`/api/promotion-queue/${newPromotion.lastInsertRowid}/complete`, "POST", {})).status, 200);
+    assert.equal(db.prepare("SELECT role FROM users WHERE id = ?").get(memberId).role, "Юрист");
+    assert.equal((await head(`/api/promotion-queue/${newPromotion.lastInsertRowid}/complete`, "POST", {})).status, 409);
+    const finished = await head("/api/promotion-queue");
+    assert.equal(finished.data.candidates.length, 0);
+    assert.equal(finished.data.completed.length, 1);
+    assert.equal(finished.data.completed[0].application_id, Number(newPromotion.lastInsertRowid));
+    assert.equal(finished.data.completed[0].completed_by_name, "Глава");
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

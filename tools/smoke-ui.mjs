@@ -135,7 +135,7 @@ const responses = {
     case: null
   },
   "/api/trainee-path/cases/queue": { cases: [] },
-  "/api/promotion-decree": { nextNumber: 0, candidates: [], history: [] },
+  "/api/promotion-queue": { candidates: [], completed: [] },
   "/api/exams/law-progress": {
     available: false,
     stageRole: "ГКА",
