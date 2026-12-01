@@ -257,12 +257,21 @@ test("AI lawsuit JSON parser keeps first-person facts and separate claims", () =
 
 test("explicit lawsuit request generates document JSON instead of a legal consultation", async () => {
   const geminiRequests = [];
+  const geminiModels = [];
   const server = createPortalServer({
     dbPath: ":memory:",
     cookieSecure: false,
     geminiApiKey: "test-gemini-key",
-    geminiFetch: async (_url, request) => {
+    geminiModel: "gemini-2.5-flash",
+    geminiFallbackModel: "gemini-3.5-flash-lite",
+    geminiFetch: async (url, request) => {
       geminiRequests.push(JSON.parse(request.body));
+      geminiModels.push(new URL(url).pathname.split("/").at(-1).replace(":generateContent", ""));
+      if (geminiModels.length === 1) {
+        return new Response(JSON.stringify({
+          error: { message: "gemini-2.5-flash is no longer available to new users" }
+        }), { status: 404, headers: { "content-type": "application/json" } });
+      }
       return new Response(JSON.stringify({
         candidates: [{ content: { parts: [{ text: JSON.stringify({
           template: "lawsuit-supreme",
@@ -298,7 +307,8 @@ test("explicit lawsuit request generates document JSON instead of a legal consul
     assert.equal(response.status, 200);
     assert.ok(response.data.document);
     assert.equal(response.data.document.template, "lawsuit-supreme");
-    assert.equal(geminiRequests.length, 1);
+    assert.equal(geminiRequests.length, 2);
+    assert.deepEqual(geminiModels, ["gemini-2.5-flash", "gemini-3.5-flash-lite"]);
     assert.match(geminiRequests[0].systemInstruction.parts[0].text, /явная команда/i);
   } finally {
     server.closeAllConnections();
@@ -4207,11 +4217,20 @@ test("staff can create and practice personal AI Case but cannot publish it", asy
   };
   const caseWebhook = "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz123456";
   const discordRequests = [];
+  const geminiModels = [];
   const server = createPortalServer({
     dbPath: ":memory:",
     cookieSecure: false,
     geminiApiKey: "test-gemini-key",
-    geminiFetch: async (_url, request) => {
+    geminiModel: "gemini-2.5-flash",
+    geminiFallbackModel: "gemini-3.5-flash-lite",
+    geminiFetch: async (url, request) => {
+      geminiModels.push(new URL(url).pathname.split("/").at(-1).replace(":generateContent", ""));
+      if (geminiModels.length === 1) {
+        return new Response(JSON.stringify({
+          error: { message: "gemini-2.5-flash is no longer available to new users" }
+        }), { status: 404, headers: { "content-type": "application/json" } });
+      }
       const body = JSON.parse(request.body);
       assert.match(body.contents[0].parts[0].text, /число вопросов — строго 3/);
       return new Response(JSON.stringify({
@@ -4264,6 +4283,7 @@ test("staff can create and practice personal AI Case but cannot publish it", asy
       officerKindness: 3,
       depth: 1
     });
+    assert.deepEqual(geminiModels, ["gemini-2.5-flash", "gemini-3.5-flash-lite"]);
     assert.equal(creation.status, 201);
     assert.equal(creation.data.case.questions.length, 3);
     assert.ok(Object.values(creation.data.case.nodes).filter((node) => node.choices).every((node) =>

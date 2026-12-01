@@ -61,6 +61,11 @@ jobs:
             echo "::warning::GEMINI_API_KEY Actions secret is not set; the deployed AI API remains unconfigured."
           fi
 
+          ssh -i "$HOME/.ssh/id_ed25519" \
+            -o BatchMode=yes \
+            "$ORACLE_USER@$ORACLE_HOST" \
+            'sudo python3 -c "from pathlib import Path; import os; path=Path(\"/opt/kollegium-portal/.env\"); keys=(\"GEMINI_MODEL\",\"GEMINI_FALLBACK_MODEL\"); values=(\"gemini-3.6-flash\",\"gemini-3.5-flash-lite\"); lines=[line for line in path.read_text().splitlines() if not any(line.startswith(key+\"=\") for key in keys)]; lines += [key+\"=\"+value for key,value in zip(keys,values)]; tmp=path.with_name(\".env.tmp\"); tmp.write_text(\"\\n\".join(lines)+\"\\n\"); os.chmod(tmp,0o600); os.replace(tmp,path)"'
+
           if [ -n "$DISCORD_WEBHOOK_CAREER_INTERVIEWS" ] || [ -n "$DISCORD_WEBHOOK_WARNINGS" ] || [ -n "$DISCORD_WEBHOOK_WEEKLY_MISSING_REPORTS" ]; then
             printf '%s\n' "$DISCORD_WEBHOOK_CAREER_INTERVIEWS" "$DISCORD_WEBHOOK_WARNINGS" "$DISCORD_WEBHOOK_WEEKLY_MISSING_REPORTS" | ssh -i "$HOME/.ssh/id_ed25519" \
               -o BatchMode=yes \

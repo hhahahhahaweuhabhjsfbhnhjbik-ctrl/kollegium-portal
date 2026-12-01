@@ -15,6 +15,7 @@ import { rpInterviewExtraCases } from "./web/js/data/rp-interviews-extra.js";
 
 const scrypt = promisify(scryptCallback);
 const root = path.dirname(fileURLToPath(import.meta.url));
+const fallbackGeminiModels = Object.freeze(["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]);
 const roles = ["Стажер КА", "Юрист", "Адвокат", "Ст.Адвокат", "ЗГКА", "ГКА", "Губернатор"];
 const citizenRole = "Гражданин";
 const managementRoles = ["ГКА", "ЗГКА"];
@@ -29,6 +30,11 @@ const governorRole = "Губернатор";
 const careerLawExamRoles = ["Стажер КА"];
 const careerLawExamSubjects = ["ak", "uk", "pk"];
 const careerLawyerJointCallsRequired = 2;
+function getGeminiModelCandidates(options) {
+  const model = String(options.geminiModel ?? process.env.GEMINI_MODEL ?? "gemini-3.6-flash").trim();
+  const fallbackModel = String(options.geminiFallbackModel ?? process.env.GEMINI_FALLBACK_MODEL ?? "gemini-3.5-flash-lite").trim();
+  return [...new Set([model, fallbackModel, ...fallbackGeminiModels])].filter(Boolean);
+}
 const traineeLearningQuestions = Object.freeze([
   {
     question: "В чём главное отличие состава преступления от самого преступления как реального события?",
@@ -4678,14 +4684,7 @@ export function createPortalServer(options = {}) {
 Не показывай внутренние рассуждения. В ответе кратко укажи применимые нормы и практический вывод; явно обозначай, где закон говорит прямо, а где приводится толкование или вывод по аналогии. Если точной нормы нет, не выдумывай ее и не отказывайся от анализа: изложи наиболее обоснованное толкование смежных норм с оговоркой о его пределах. Если база не позволяет сделать надежный вывод или содержит противоречия, скажи об этом и посоветуй уточнить вопрос у Руководства Коллегии Адвокатов (ГКА/ЗГКА).
 Не придумывай факты, номера статей, части или пункты и не заявляй о приоритете одного акта над другим без основания в базе. Не показывай Markdown-маркеры, не используй таблицы и блоки кода.
 Ниже передана полная загруженная законодательная база штата.`;
-          const model = String(options.geminiModel ?? process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite").trim();
-          const fallbackModel = String(options.geminiFallbackModel ?? process.env.GEMINI_FALLBACK_MODEL ?? "gemini-2.5-flash").trim();
-          const modelCandidates = [...new Set([
-            model,
-            fallbackModel,
-            "gemini-3.5-flash-lite",
-            "gemini-2.5-flash"
-          ])].filter(Boolean);
+          const modelCandidates = getGeminiModelCandidates(options);
           let geminiResponse;
           let responseBody = {};
           for (const candidate of modelCandidates) {
@@ -4743,7 +4742,7 @@ export function createPortalServer(options = {}) {
           if (mode !== "lawsuit" && (answer === exactRefusal || isAssistantRefusal(answer))) {
             const legalHint = /(?:стать[ияеию]|ук|пк|ак|закон|адвокат|прокуратур|суд|задерж|кавул|кинули|подозре|обвин|иск|жалоб|дорожн|трудов)/iu.test(question);
             if (legalHint) {
-              const retryModel = modelCandidates.find((candidate) => candidate !== model) || model;
+              const retryModel = modelCandidates[1] || modelCandidates[0];
               const retryEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(retryModel)}:generateContent`;
               const retryResponse = await (options.geminiFetch || globalThis.fetch)(retryEndpoint, {
                 method: "POST",
@@ -4948,26 +4947,29 @@ ${examples}
 Нужно ровно ${expectedQuestionCount} вопросов, ровно 3 ответа в каждом, один лучший ответ; correctIndex указывает его позицию от 0 до 2. Не ставь правильный ответ постоянно в одну позицию и не используй шаблонную последовательность.
 Все три варианта должны звучать правдоподобно и быть сопоставимы по длине и детализации. Ошибочные варианты — реалистичные юридические заблуждения, а не очевидная нелепость; правильный не должен выделяться более официальным или подробным стилем.
 Вопросы должны образовывать последовательный разговор, не повторяться. Все строки на русском языке.`;
-          const model = String(options.geminiModel ?? process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite").trim();
+          const modelCandidates = getGeminiModelCandidates(options);
           let generationResponse;
-          try {
-            generationResponse = await (options.geminiFetch || globalThis.fetch)(
-              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-              {
-                method: "POST",
-                headers: { "content-type": "application/json", "x-goog-api-key": geminiKey },
-                body: JSON.stringify({
-                  systemInstruction: {
-                    parts: [{ text: "Ты создаёшь только безопасные учебные RP-диалоги. Никогда не выходи за заданную JSON-схему." }]
-                  },
-                  contents: [{ role: "user", parts: [{ text: prompt }] }],
-                  generationConfig: { temperature: 0.6, maxOutputTokens: Math.min(16000, expectedQuestionCount * 320) }
-                }),
-                signal: AbortSignal.timeout(60000)
-              }
-            );
-          } catch {
-            throw new HttpError(502, "Не удалось связаться с ИИ-сервисом. Попробуйте позже.");
+          for (const candidate of modelCandidates) {
+            try {
+              generationResponse = await (options.geminiFetch || globalThis.fetch)(
+                `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidate)}:generateContent`,
+                {
+                  method: "POST",
+                  headers: { "content-type": "application/json", "x-goog-api-key": geminiKey },
+                  body: JSON.stringify({
+                    systemInstruction: {
+                      parts: [{ text: "Ты создаёшь только безопасные учебные RP-диалоги. Никогда не выходи за заданную JSON-схему." }]
+                    },
+                    contents: [{ role: "user", parts: [{ text: prompt }] }],
+                    generationConfig: { temperature: 0.6, maxOutputTokens: Math.min(16000, expectedQuestionCount * 320) }
+                  }),
+                  signal: AbortSignal.timeout(60000)
+                }
+              );
+            } catch {
+              throw new HttpError(502, "Не удалось связаться с ИИ-сервисом. Попробуйте позже.");
+            }
+            if (generationResponse.ok) break;
           }
           const responseBody = await generationResponse.json().catch(() => ({}));
           if (!generationResponse.ok) {
