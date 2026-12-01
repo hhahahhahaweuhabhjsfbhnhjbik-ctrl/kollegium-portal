@@ -317,6 +317,48 @@ test("explicit lawsuit request generates document JSON instead of a legal consul
   }
 });
 
+test("AI assistant reports exhausted Gemini quota without retrying", async () => {
+  let geminiRequests = 0;
+  const server = createPortalServer({
+    dbPath: ":memory:",
+    cookieSecure: false,
+    geminiApiKey: "test-gemini-key",
+    geminiFetch: async () => {
+      geminiRequests += 1;
+      return new Response(JSON.stringify({
+        error: { message: "You exceeded your current quota, please check your plan and billing details." }
+      }), { status: 429, headers: { "content-type": "application/json" } });
+    }
+  });
+  const db = server.portalDb;
+  const password = "QuotaAssistantTest!23";
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+  });
+  db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+    .run("quota-ai", `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`, "Квота ИИ", "Адвокат", "active");
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const client = await createClient(`http://127.0.0.1:${server.address().port}`);
+
+  try {
+    assert.equal((await client("/api/auth/login", "POST", {
+      username: "quota-ai", password
+    })).status, 200);
+    const response = await client("/api/ai-assistant", "POST", {
+      question: "Какая статья применяется к задержанию?",
+      mode: "laws"
+    });
+    assert.equal(response.status, 429);
+    assert.match(response.data.error, /Квота Google Gemini исчерпана/);
+    assert.equal(geminiRequests, 1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});
+
 test("lawsuit AI redirects legal questions instead of returning consultations", async () => {
   const geminiRequests = [];
   const server = createPortalServer({

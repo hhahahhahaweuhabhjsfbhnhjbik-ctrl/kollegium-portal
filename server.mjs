@@ -16,6 +16,7 @@ import { rpInterviewExtraCases } from "./web/js/data/rp-interviews-extra.js";
 const scrypt = promisify(scryptCallback);
 const root = path.dirname(fileURLToPath(import.meta.url));
 const fallbackGeminiModels = Object.freeze(["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]);
+const geminiQuotaErrorMessage = "Квота Google Gemini исчерпана. Проверьте лимиты и оплату проекта, связанного с серверным API-ключом.";
 const roles = ["Стажер КА", "Юрист", "Адвокат", "Ст.Адвокат", "ЗГКА", "ГКА", "Губернатор"];
 const citizenRole = "Гражданин";
 const managementRoles = ["ГКА", "ЗГКА"];
@@ -34,6 +35,9 @@ function getGeminiModelCandidates(options) {
   const model = String(options.geminiModel ?? process.env.GEMINI_MODEL ?? "gemini-3.6-flash").trim();
   const fallbackModel = String(options.geminiFallbackModel ?? process.env.GEMINI_FALLBACK_MODEL ?? "gemini-3.5-flash-lite").trim();
   return [...new Set([model, fallbackModel, ...fallbackGeminiModels])].filter(Boolean);
+}
+function isGeminiQuotaError(responseBody) {
+  return /quota|billing/i.test(String(responseBody?.error?.message || ""));
 }
 const traineeLearningQuestions = Object.freeze([
   {
@@ -4717,6 +4721,9 @@ export function createPortalServer(options = {}) {
               }
               responseBody = await geminiResponse.json().catch(() => ({}));
               if (geminiResponse.ok) break;
+              if (isGeminiQuotaError(responseBody)) {
+                throw new HttpError(429, geminiQuotaErrorMessage);
+              }
               if (![429, 503].includes(geminiResponse.status)) break;
               await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
             }
@@ -4973,6 +4980,9 @@ ${examples}
           }
           const responseBody = await generationResponse.json().catch(() => ({}));
           if (!generationResponse.ok) {
+            if (isGeminiQuotaError(responseBody)) {
+              throw new HttpError(429, geminiQuotaErrorMessage);
+            }
             throw new HttpError(502, "ИИ-сервис не смог создать кейс. Попробуйте позже.");
           }
           const answer = (responseBody.candidates?.[0]?.content?.parts || [])
