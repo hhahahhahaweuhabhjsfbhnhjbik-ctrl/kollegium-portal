@@ -256,24 +256,15 @@ test("AI lawsuit JSON parser keeps first-person facts and separate claims", () =
 });
 
 test("explicit lawsuit request generates document JSON instead of a legal consultation", async () => {
-  const geminiRequests = [];
-  const geminiModels = [];
+  const openRouterRequests = [];
   const server = createPortalServer({
     dbPath: ":memory:",
     cookieSecure: false,
-    geminiApiKey: "test-gemini-key",
-    geminiModel: "gemini-2.5-flash",
-    geminiFallbackModel: "gemini-3.5-flash-lite",
-    geminiFetch: async (url, request) => {
-      geminiRequests.push(JSON.parse(request.body));
-      geminiModels.push(new URL(url).pathname.split("/").at(-1).replace(":generateContent", ""));
-      if (geminiModels.length === 1) {
-        return new Response(JSON.stringify({
-          error: { message: "gemini-2.5-flash is no longer available to new users" }
-        }), { status: 404, headers: { "content-type": "application/json" } });
-      }
+    openRouterApiKey: "test-openrouter-key",
+    openRouterFetch: async (_url, request) => {
+      openRouterRequests.push(JSON.parse(request.body));
       return new Response(JSON.stringify({
-        candidates: [{ content: { parts: [{ text: JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({
           template: "lawsuit-supreme",
           title: "Незаконное задержание",
           claimant: "", claimantId: "", claimantPhone: "", claimantEmail: "",
@@ -283,7 +274,7 @@ test("explicit lawsuit request generates document JSON instead of a legal consul
           claims: "Признать задержание незаконным",
           evidence: "", feeProof: "", convictionDate: "", articles: "",
           feeReady: "", passportCopy: "", otherDocs: "", filingDate: "", signature: ""
-        }) }] } }]
+        }) } }]
       }), { status: 200, headers: { "content-type": "application/json" } });
     }
   });
@@ -307,9 +298,9 @@ test("explicit lawsuit request generates document JSON instead of a legal consul
     assert.equal(response.status, 200);
     assert.ok(response.data.document);
     assert.equal(response.data.document.template, "lawsuit-supreme");
-    assert.equal(geminiRequests.length, 2);
-    assert.deepEqual(geminiModels, ["gemini-2.5-flash", "gemini-3.5-flash-lite"]);
-    assert.match(geminiRequests[0].systemInstruction.parts[0].text, /явная команда/i);
+    assert.equal(openRouterRequests.length, 1);
+    assert.equal(openRouterRequests[0].model, "deepseek/deepseek-v3.2");
+    assert.match(openRouterRequests[0].messages[0].content, /явная команда/i);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -317,17 +308,17 @@ test("explicit lawsuit request generates document JSON instead of a legal consul
   }
 });
 
-test("AI assistant reports exhausted Gemini quota without retrying", async () => {
-  let geminiRequests = 0;
+test("AI assistant reports exhausted OpenRouter quota without retrying", async () => {
+  let openRouterRequests = 0;
   const server = createPortalServer({
     dbPath: ":memory:",
     cookieSecure: false,
-    geminiApiKey: "test-gemini-key",
-    geminiFetch: async () => {
-      geminiRequests += 1;
+    openRouterApiKey: "test-openrouter-key",
+    openRouterFetch: async () => {
+      openRouterRequests += 1;
       return new Response(JSON.stringify({
-        error: { message: "You exceeded your current quota, please check your plan and billing details." }
-      }), { status: 429, headers: { "content-type": "application/json" } });
+        error: { message: "Insufficient credits" }
+      }), { status: 402, headers: { "content-type": "application/json" } });
     }
   });
   const db = server.portalDb;
@@ -349,9 +340,85 @@ test("AI assistant reports exhausted Gemini quota without retrying", async () =>
       question: "Какая статья применяется к задержанию?",
       mode: "laws"
     });
-    assert.equal(response.status, 429);
-    assert.match(response.data.error, /Квота Google Gemini исчерпана/);
-    assert.equal(geminiRequests, 1);
+    assert.equal(response.status, 402);
+    assert.match(response.data.error, /Недостаточно средств|баланс/i);
+    assert.equal(openRouterRequests, 1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});
+
+test("AI assistant prefers OpenRouter and reports an empty OpenRouter balance", async () => {
+  const openRouterRequests = [];
+  let geminiRequests = 0;
+  const server = createPortalServer({
+    dbPath: ":memory:",
+    cookieSecure: false,
+    openRouterApiKey: "test-openrouter-key",
+    geminiApiKey: "test-gemini-key",
+    geminiFetch: async () => {
+      geminiRequests += 1;
+      throw new Error("Gemini must not be used while OpenRouter is configured");
+    },
+    openRouterFetch: async (url, request) => {
+      const body = JSON.parse(request.body);
+      openRouterRequests.push({ url: String(url), request, body });
+      if (body.messages[1].content.includes("без баланса")) {
+        return new Response(JSON.stringify({ error: { message: "Insufficient credits" } }), {
+          status: 402,
+          headers: { "content-type": "application/json" }
+        });
+      }
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: "Ответ OpenRouter по законодательству." } }]
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+  });
+  const db = server.portalDb;
+  const password = "OpenRouterAssistantTest!23";
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+  });
+  const passwordHash = `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`;
+  db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+    .run("openrouter-assistant", passwordHash, "OpenRouter тест", "Адвокат", "active");
+  db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+    .run("openrouter-empty-balance", passwordHash, "OpenRouter баланс", "Адвокат", "active");
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const assistant = await createClient(baseUrl);
+  const emptyBalanceUser = await createClient(baseUrl);
+
+  try {
+    assert.equal((await fetch(`${baseUrl}/api/health`).then((response) => response.json())).aiConfigured, true);
+    assert.equal((await assistant("/api/auth/login", "POST", {
+      username: "openrouter-assistant", password
+    })).status, 200);
+    assert.equal((await emptyBalanceUser("/api/auth/login", "POST", {
+      username: "openrouter-empty-balance", password
+    })).status, 200);
+
+    const success = await assistant("/api/ai-assistant", "POST", {
+      question: "Какая статья применяется к задержанию?",
+      mode: "laws"
+    });
+    assert.equal(success.status, 200);
+    assert.equal(success.data.answer, "Ответ OpenRouter по законодательству.");
+    assert.equal(openRouterRequests[0].url, "https://openrouter.ai/api/v1/chat/completions");
+    assert.equal(openRouterRequests[0].request.headers.authorization, "Bearer test-openrouter-key");
+    assert.equal(openRouterRequests[0].body.model, "deepseek/deepseek-v3.2");
+    assert.equal(openRouterRequests[0].body.messages[1].role, "user");
+
+    const noBalance = await emptyBalanceUser("/api/ai-assistant", "POST", {
+      question: "Какая статья применяется без баланса?",
+      mode: "laws"
+    });
+    assert.equal(noBalance.status, 402);
+    assert.match(noBalance.data.error, /балансе OpenRouter недостаточно средств/);
+    assert.equal(geminiRequests, 0);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -405,15 +472,15 @@ test("lawsuit AI redirects legal questions instead of returning consultations", 
 });
 
 test("legal AI reasons across related laws and receives the new penitentiary law", async () => {
-  const geminiRequests = [];
+  const openRouterRequests = [];
   const server = createPortalServer({
     dbPath: ":memory:",
     cookieSecure: false,
-    geminiApiKey: "test-gemini-key",
-    geminiFetch: async (_url, request) => {
-      geminiRequests.push(JSON.parse(request.body));
+    openRouterApiKey: "test-openrouter-key",
+    openRouterFetch: async (_url, request) => {
+      openRouterRequests.push(JSON.parse(request.body));
       return new Response(JSON.stringify({
-        candidates: [{ content: { parts: [{ text: "Ответ с оговоркой о применимых нормах." }] } }]
+        choices: [{ message: { content: "Ответ с оговоркой о применимых нормах." } }]
       }), { status: 200, headers: { "content-type": "application/json" } });
     }
   });
@@ -437,8 +504,8 @@ test("legal AI reasons across related laws and receives the new penitentiary law
       mode: "laws"
     });
     assert.equal(response.status, 200);
-    const instruction = geminiRequests[0].systemInstruction.parts[0].text;
-    const context = geminiRequests[0].contents[0].parts[0].text;
+    const instruction = openRouterRequests[0].messages[0].content;
+    const context = openRouterRequests[0].messages[1].content;
     assert.match(instruction, /Сопоставляй нормы разных актов/);
     assert.match(instruction, /катана/);
     assert.match(instruction, /передача уполномоченному сотруднику/);
@@ -4165,6 +4232,72 @@ test("monthly reports are role-protected and sync only portal aggregates to Goog
   }
 });
 
+test("staff AI Case generation uses OpenRouter when configured", async () => {
+  const generated = {
+    title: "Законность задержания",
+    subtitle: "Проверка оснований и сроков",
+    copName: "Офицер Miller",
+    copDept: "LSDP",
+    questions: [1, 2, 3].map((number) => ({
+      text: `Вопрос сотрудника ${number}?`,
+      options: ["Правильный вариант", "Неверный вариант 1", "Неверный вариант 2"],
+      correctIndex: 0,
+      explanation: "Проверьте основания задержания и соблюдение процедуры."
+    }))
+  };
+  let openRouterRequest;
+  let geminiRequests = 0;
+  const server = createPortalServer({
+    dbPath: ":memory:",
+    cookieSecure: false,
+    openRouterApiKey: "test-openrouter-key",
+    geminiApiKey: "test-gemini-key",
+    geminiFetch: async () => {
+      geminiRequests += 1;
+      throw new Error("Gemini must not be used while OpenRouter is configured");
+    },
+    openRouterFetch: async (url, request) => {
+      openRouterRequest = { url: String(url), body: JSON.parse(request.body) };
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(generated) } }]
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+  });
+  const db = server.portalDb;
+  const password = "OpenRouterCaseTest!23";
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+  });
+  db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+    .run("openrouter-case-author", `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`, "OpenRouter кейс", "Адвокат", "active");
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const client = await createClient(`http://127.0.0.1:${server.address().port}`);
+
+  try {
+    assert.equal((await client("/api/auth/login", "POST", {
+      username: "openrouter-case-author", password
+    })).status, 200);
+    const creation = await client("/api/rp-custom-cases", "POST", {
+      details: "Офицер задержал доверителя без разъяснения причин.",
+      difficulty: 2,
+      officerKindness: 3,
+      depth: 1
+    });
+    assert.equal(creation.status, 201);
+    assert.equal(creation.data.case.questions.length, 3);
+    assert.equal(openRouterRequest.url, "https://openrouter.ai/api/v1/chat/completions");
+    assert.equal(openRouterRequest.body.model, "deepseek/deepseek-v3.2");
+    assert.match(openRouterRequest.body.messages[1].content, /число вопросов — строго 3/);
+    assert.equal(openRouterRequest.body.max_tokens, 960);
+    assert.equal(geminiRequests, 0);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});
+
 test("staff can create and practice personal AI Case but cannot publish it", async () => {
   const generated = {
     title: "Законность задержания",
@@ -4180,24 +4313,17 @@ test("staff can create and practice personal AI Case but cannot publish it", asy
   };
   const caseWebhook = "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz123456";
   const discordRequests = [];
-  const geminiModels = [];
+  const openRouterRequests = [];
   const server = createPortalServer({
     dbPath: ":memory:",
     cookieSecure: false,
-    geminiApiKey: "test-gemini-key",
-    geminiModel: "gemini-2.5-flash",
-    geminiFallbackModel: "gemini-3.5-flash-lite",
-    geminiFetch: async (url, request) => {
-      geminiModels.push(new URL(url).pathname.split("/").at(-1).replace(":generateContent", ""));
-      if (geminiModels.length === 1) {
-        return new Response(JSON.stringify({
-          error: { message: "gemini-2.5-flash is no longer available to new users" }
-        }), { status: 404, headers: { "content-type": "application/json" } });
-      }
+    openRouterApiKey: "test-openrouter-key",
+    openRouterFetch: async (_url, request) => {
       const body = JSON.parse(request.body);
-      assert.match(body.contents[0].parts[0].text, /число вопросов — строго 3/);
+      openRouterRequests.push(body);
+      assert.match(body.messages[1].content, /число вопросов — строго 3/);
       return new Response(JSON.stringify({
-        candidates: [{ content: { parts: [{ text: JSON.stringify(generated) }] } }]
+        choices: [{ message: { content: JSON.stringify(generated) } }]
       }), { status: 200, headers: { "content-type": "application/json" } });
     },
     discordBotToken: "test-bot-token",
@@ -4246,7 +4372,8 @@ test("staff can create and practice personal AI Case but cannot publish it", asy
       officerKindness: 3,
       depth: 1
     });
-    assert.deepEqual(geminiModels, ["gemini-2.5-flash", "gemini-3.5-flash-lite"]);
+    assert.equal(openRouterRequests.length, 1);
+    assert.equal(openRouterRequests[0].model, "deepseek/deepseek-v3.2");
     assert.equal(creation.status, 201);
     assert.equal(creation.data.case.questions.length, 3);
     assert.ok(Object.values(creation.data.case.nodes).filter((node) => node.choices).every((node) =>

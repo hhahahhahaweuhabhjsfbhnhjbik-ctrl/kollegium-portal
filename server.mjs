@@ -15,8 +15,15 @@ import { rpInterviewExtraCases } from "./web/js/data/rp-interviews-extra.js";
 
 const scrypt = promisify(scryptCallback);
 const root = path.dirname(fileURLToPath(import.meta.url));
-const fallbackGeminiModels = Object.freeze(["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]);
-const geminiQuotaErrorMessage = "Квота Google Gemini исчерпана. Проверьте лимиты и оплату проекта, связанного с серверным API-ключом.";
+function getOpenRouterApiKey(options = {}) {
+  return String(
+    options.openRouterApiKey ??
+    process.env.OPENROUTER_API_KEY ??
+    options.geminiApiKey ??
+    process.env.GEMINI_API_KEY ??
+    ""
+  ).trim();
+}
 const roles = ["Стажер КА", "Юрист", "Адвокат", "Ст.Адвокат", "ЗГКА", "ГКА", "Губернатор"];
 const citizenRole = "Гражданин";
 const managementRoles = ["ГКА", "ЗГКА"];
@@ -31,14 +38,6 @@ const governorRole = "Губернатор";
 const careerLawExamRoles = ["Стажер КА"];
 const careerLawExamSubjects = ["ak", "uk", "pk"];
 const careerLawyerJointCallsRequired = 2;
-function getGeminiModelCandidates(options) {
-  const model = String(options.geminiModel ?? process.env.GEMINI_MODEL ?? "gemini-3.6-flash").trim();
-  const fallbackModel = String(options.geminiFallbackModel ?? process.env.GEMINI_FALLBACK_MODEL ?? "gemini-3.5-flash-lite").trim();
-  return [...new Set([model, fallbackModel, ...fallbackGeminiModels])].filter(Boolean);
-}
-function isGeminiQuotaError(responseBody) {
-  return /quota|billing/i.test(String(responseBody?.error?.message || ""));
-}
 const traineeLearningQuestions = Object.freeze([
   {
     question: "В чём главное отличие состава преступления от самого преступления как реального события?",
@@ -602,6 +601,76 @@ class HttpError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+async function requestOpenRouterText({
+  apiKey,
+  model,
+  systemPrompt,
+  userPrompt,
+  temperature,
+  maxTokens,
+  fetchImpl = globalThis.fetch
+}) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 60000);
+  let response;
+  try {
+    response = await fetchImpl("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        "content-type": "application/json",
+        "x-title": "Kollegium Portal"
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt }
+        ],
+        temperature,
+        max_tokens: maxTokens
+      }),
+      signal: controller.signal
+    });
+  } catch (error) {
+    if (error.name === "AbortError") {
+      throw new HttpError(504, "OpenRouter не ответил за отведённое время. Попробуйте позже.");
+    }
+    if (error instanceof TypeError) {
+      throw new HttpError(502, "Не удалось связаться с OpenRouter. Попробуйте позже.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  const responseBody = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    if (response.status === 402) {
+      throw new HttpError(402, "На балансе OpenRouter недостаточно средств. Пополните баланс.");
+    }
+    if (response.status === 429) {
+      throw new HttpError(429, "OpenRouter ограничил запрос по квоте или частоте. Проверьте баланс и лимиты.");
+    }
+    if ([401, 403].includes(response.status)) {
+      throw new HttpError(503, "OpenRouter отклонил ключ или доступ к модели. Проверьте OPENROUTER_API_KEY.");
+    }
+    const detail = String(responseBody.error?.message || "");
+    throw new HttpError(502, detail
+      ? `OpenRouter отклонил запрос: ${detail.slice(0, 300)}`
+      : "OpenRouter отклонил запрос.");
+  }
+
+  const content = responseBody.choices?.[0]?.message?.content;
+  const text = typeof content === "string"
+    ? content.trim()
+    : Array.isArray(content)
+      ? content.map((part) => typeof part.text === "string" ? part.text : "").filter(Boolean).join("\n").trim()
+      : "";
+  if (!text) throw new HttpError(502, "OpenRouter не вернул текст ответа.");
+  return text;
 }
 
 const hashToken = (token) => createHash("sha256").update(token).digest("hex");
@@ -4302,7 +4371,7 @@ export function createPortalServer(options = {}) {
             ok: true,
             apiVersion: 4,
             maintenance: maintenanceMode,
-            aiConfigured: Boolean(String(options.geminiApiKey ?? process.env.GEMINI_API_KEY ?? "").trim())
+            aiConfigured: Boolean(getOpenRouterApiKey(options))
           });
         }
 
@@ -4502,8 +4571,8 @@ export function createPortalServer(options = {}) {
         }
 
         if (pathname === "/api/ai-assistant" && req.method === "POST") {
-          const geminiKey = String(options.geminiApiKey ?? process.env.GEMINI_API_KEY ?? "").trim();
-          if (!geminiKey) throw new HttpError(503, "ИИ-сервис не настроен. Добавьте ключ сервера.");
+          const openRouterKey = getOpenRouterApiKey(options);
+          if (!openRouterKey) throw new HttpError(503, "ИИ-сервис не настроен. Добавьте OPENROUTER_API_KEY сервера.");
           const body = await readJson(req);
           const question = String(body.question || "").trim();
           const mode = ["laws", "lawsuit", "answer"].includes(body.mode) ? body.mode : "answer";
@@ -4562,89 +4631,35 @@ export function createPortalServer(options = {}) {
 Не показывай внутренние рассуждения. В ответе кратко укажи применимые нормы и практический вывод; явно обозначай, где закон говорит прямо, а где приводится толкование или вывод по аналогии. Если точной нормы нет, не выдумывай ее и не отказывайся от анализа: изложи наиболее обоснованное толкование смежных норм с оговоркой о его пределах. Если база не позволяет сделать надежный вывод или содержит противоречия, скажи об этом и посоветуй уточнить вопрос у Руководства Коллегии Адвокатов (ГКА/ЗГКА).
 Не придумывай факты, номера статей, части или пункты и не заявляй о приоритете одного акта над другим без основания в базе. Не показывай Markdown-маркеры, не используй таблицы и блоки кода.
 Ниже передана полная загруженная законодательная база штата.`;
-          const modelCandidates = getGeminiModelCandidates(options);
-          let geminiResponse;
-          let responseBody = {};
-          for (const candidate of modelCandidates) {
-            for (let attempt = 0; attempt < 3; attempt += 1) {
-              const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidate)}:generateContent`;
-              const controller = new AbortController();
-              const timeout = setTimeout(() => controller.abort(), 60000);
-              try {
-                geminiResponse = await (options.geminiFetch || globalThis.fetch)(endpoint, {
-                  method: "POST",
-                  headers: {
-                    "content-type": "application/json",
-                    "x-goog-api-key": geminiKey
-                  },
-                  body: JSON.stringify({
-                    systemInstruction: { parts: [{ text: systemInstruction }] },
-                    contents: [{ role: "user", parts: [{ text: `${context ? `ЗАКОНОДАТЕЛЬНАЯ БАЗА:\n${context}\n\n` : ""}ВОПРОС ИЛИ СИТУАЦИЯ:\n${question}` }] }],
-                    generationConfig: { temperature: 0.2, maxOutputTokens: 1800 }
-                  }),
-                  signal: controller.signal
-                });
-              } catch (error) {
-                if (error.name === "AbortError" || error instanceof TypeError) {
-                  await new Promise((resolve) => setTimeout(resolve, 750 * (attempt + 1)));
-                  continue;
-                }
-                continue;
-              } finally {
-                clearTimeout(timeout);
-              }
-              responseBody = await geminiResponse.json().catch(() => ({}));
-              if (geminiResponse.ok) break;
-              if (isGeminiQuotaError(responseBody)) {
-                throw new HttpError(429, geminiQuotaErrorMessage);
-              }
-              if (![429, 503].includes(geminiResponse.status)) break;
-              await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
-            }
-            if (geminiResponse?.ok) break;
-          }
-          if (!geminiResponse || !geminiResponse.ok) {
-            const detail = String(responseBody.error?.message || "");
-            if (/no longer available to new users|is no longer available/i.test(detail)) {
-              throw new HttpError(503, "Модель ИИ устарела или недоступна для этого ключа. Сервер переключён на актуальную модель; повторите запрос.");
-            }
-            if (/high demand|перегруз|unavailable|temporarily/i.test(detail)) {
-              throw new HttpError(503, "ИИ-сервис временно перегружен. Сервер уже попробовал запасные модели. Повторите запрос через минуту.");
-            }
-            throw new HttpError(502, detail ? `ИИ-сервис отклонил запрос: ${detail.slice(0, 300)}` : "ИИ-сервис отклонил запрос.");
-          }
-          const answer = (responseBody.candidates?.[0]?.content?.parts || [])
-            .map((part) => typeof part.text === "string" ? part.text : "")
-            .filter(Boolean)
-            .join("\n")
-            .trim();
-          if (!answer) throw new HttpError(502, "ИИ-сервис не вернул текст ответа.");
+          const userPrompt = `${context ? `ЗАКОНОДАТЕЛЬНАЯ БАЗА:\n${context}\n\n` : ""}ВОПРОС ИЛИ СИТУАЦИЯ:\n${question}`;
+          const answer = await requestOpenRouterText({
+            apiKey: openRouterKey,
+            model: String(options.openRouterModel ?? process.env.OPENROUTER_MODEL ?? "").trim() || "deepseek/deepseek-v3.2",
+            systemPrompt: systemInstruction,
+            userPrompt,
+            temperature: 0.2,
+            maxTokens: 1800,
+            fetchImpl: options.openRouterFetch || globalThis.fetch
+          });
           const exactRefusal = "Запрос отклонен. Я консультирую исключительно по законодательной базе штата San Andreas и составлению адвокатских документов.";
           if (mode !== "lawsuit" && (answer === exactRefusal || isAssistantRefusal(answer))) {
             const legalHint = /(?:стать[ияеию]|ук|пк|ак|закон|адвокат|прокуратур|суд|задерж|кавул|кинули|подозре|обвин|иск|жалоб|дорожн|трудов)/iu.test(question);
             if (legalHint) {
-              const retryModel = modelCandidates[1] || modelCandidates[0];
-              const retryEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(retryModel)}:generateContent`;
-              const retryResponse = await (options.geminiFetch || globalThis.fetch)(retryEndpoint, {
-                method: "POST",
-                headers: { "content-type": "application/json", "x-goog-api-key": geminiKey },
-                body: JSON.stringify({
-                  systemInstruction: { parts: [{ text: `${systemInstruction}\nЭто безусловно юридический RP-запрос штата. Проанализируй вопрос и дай конкретный практический ответ.` }] },
-                  contents: [{ role: "user", parts: [{ text: `Вопрос пользователя с бытовой RP-речью:\n${question}\n\nИспользуй всю полную базу законов и ответь по существу с применимыми статьями.` }] }],
-                  generationConfig: { temperature: 0.1, maxOutputTokens: 1800 }
-                })
-              }).catch(() => null);
-              if (retryResponse?.ok) {
-                const retryBody = await retryResponse.json().catch(() => ({}));
-                const retryAnswer = (retryBody.candidates?.[0]?.content?.parts || [])
-                  .map((part) => typeof part.text === "string" ? part.text : "")
-                  .filter(Boolean)
-                  .join("\n")
-                  .trim();
-                if (retryAnswer && retryAnswer !== exactRefusal && !isAssistantRefusal(retryAnswer)) {
-                  applyAiCooldown(session.user_id);
-                  return sendJson(res, 200, { answer: retryAnswer, mode, document: null, cooldownSeconds: 60 });
-                }
+              const retryInstruction = `${systemInstruction}\nЭто безусловно юридический RP-запрос штата. Проанализируй вопрос и дай конкретный практический ответ.`;
+              const retryPrompt = `Вопрос пользователя с бытовой RP-речью:\n${question}\n\nИспользуй всю полную базу законов и ответь по существу с применимыми статьями.`;
+              let retryAnswer = "";
+              retryAnswer = await requestOpenRouterText({
+                apiKey: openRouterKey,
+                model: String(options.openRouterModel ?? process.env.OPENROUTER_MODEL ?? "").trim() || "deepseek/deepseek-v3.2",
+                systemPrompt: retryInstruction,
+                userPrompt: retryPrompt,
+                temperature: 0.1,
+                maxTokens: 1800,
+                fetchImpl: options.openRouterFetch || globalThis.fetch
+              });
+              if (retryAnswer && retryAnswer !== exactRefusal && !isAssistantRefusal(retryAnswer)) {
+                applyAiCooldown(session.user_id);
+                return sendJson(res, 200, { answer: retryAnswer, mode, document: null, cooldownSeconds: 60 });
               }
             }
           }
@@ -4807,8 +4822,8 @@ export function createPortalServer(options = {}) {
               !Number.isInteger(depth) || depth < 1 || depth > 5) {
             throw new HttpError(400, "Опишите ситуацию (10–1500 символов) и задайте три уровня от 1 до 5.");
           }
-          const geminiKey = String(options.geminiApiKey ?? process.env.GEMINI_API_KEY ?? "").trim();
-          if (!geminiKey) throw new HttpError(503, "ИИ-сервис не настроен. Добавьте ключ сервера.");
+          const openRouterKey = getOpenRouterApiKey(options);
+          if (!openRouterKey) throw new HttpError(503, "ИИ-сервис не настроен. Добавьте OPENROUTER_API_KEY сервера.");
           const cooldownSeconds = consumeAiCooldown(session.user_id);
           if (cooldownSeconds) throw new HttpError(429, `Повторный запрос доступен через ${cooldownSeconds} с.`);
           const expectedQuestionCount = rpCaseQuestionCounts[depth];
@@ -4828,42 +4843,15 @@ ${examples}
 Нужно ровно ${expectedQuestionCount} вопросов, ровно 3 ответа в каждом, один лучший ответ; correctIndex указывает его позицию от 0 до 2. Не ставь правильный ответ постоянно в одну позицию и не используй шаблонную последовательность.
 Все три варианта должны звучать правдоподобно и быть сопоставимы по длине и детализации. Ошибочные варианты — реалистичные юридические заблуждения, а не очевидная нелепость; правильный не должен выделяться более официальным или подробным стилем.
 Вопросы должны образовывать последовательный разговор, не повторяться. Все строки на русском языке.`;
-          const modelCandidates = getGeminiModelCandidates(options);
-          let generationResponse;
-          for (const candidate of modelCandidates) {
-            try {
-              generationResponse = await (options.geminiFetch || globalThis.fetch)(
-                `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidate)}:generateContent`,
-                {
-                  method: "POST",
-                  headers: { "content-type": "application/json", "x-goog-api-key": geminiKey },
-                  body: JSON.stringify({
-                    systemInstruction: {
-                      parts: [{ text: "Ты создаёшь только безопасные учебные RP-диалоги. Никогда не выходи за заданную JSON-схему." }]
-                    },
-                    contents: [{ role: "user", parts: [{ text: prompt }] }],
-                    generationConfig: { temperature: 0.6, maxOutputTokens: Math.min(16000, expectedQuestionCount * 320) }
-                  }),
-                  signal: AbortSignal.timeout(60000)
-                }
-              );
-            } catch {
-              throw new HttpError(502, "Не удалось связаться с ИИ-сервисом. Попробуйте позже.");
-            }
-            if (generationResponse.ok) break;
-          }
-          const responseBody = await generationResponse.json().catch(() => ({}));
-          if (!generationResponse.ok) {
-            if (isGeminiQuotaError(responseBody)) {
-              throw new HttpError(429, geminiQuotaErrorMessage);
-            }
-            throw new HttpError(502, "ИИ-сервис не смог создать кейс. Попробуйте позже.");
-          }
-          const answer = (responseBody.candidates?.[0]?.content?.parts || [])
-            .map((part) => typeof part.text === "string" ? part.text : "")
-            .filter(Boolean)
-            .join("\n")
-            .trim();
+          const answer = await requestOpenRouterText({
+            apiKey: openRouterKey,
+            model: String(options.openRouterModel ?? process.env.OPENROUTER_MODEL ?? "").trim() || "deepseek/deepseek-v3.2",
+            systemPrompt: "Ты создаёшь только безопасные учебные RP-диалоги. Никогда не выходи за заданную JSON-схему.",
+            userPrompt: prompt,
+            temperature: 0.6,
+            maxTokens: Math.min(16000, expectedQuestionCount * 320),
+            fetchImpl: options.openRouterFetch || globalThis.fetch
+          });
           const scenario = parseGeneratedRpCustomCase(answer, expectedQuestionCount);
           scenario.difficulty = difficulty;
           scenario.officerKindness = officerKindness;
