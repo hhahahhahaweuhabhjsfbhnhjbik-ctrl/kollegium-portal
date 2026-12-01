@@ -1648,6 +1648,9 @@ test("staff accounts require approval and trainees stay gated until promotion", 
     const pendingMembers = await admin("/api/members");
     assert.ok(pendingMembers.data.members.some((member) =>
       member.id === registration.data.user.id && member.status === "pending"));
+    const auditMembers = await admin("/api/personnel-audits");
+    assert.ok(auditMembers.data.members.some((member) =>
+      member.id === registration.data.user.id && member.status === "pending"));
 
     const memberId = registration.data.user.id;
     assert.equal((await admin(`/api/members/${memberId}`, "PATCH", { status: "active" })).status, 200);

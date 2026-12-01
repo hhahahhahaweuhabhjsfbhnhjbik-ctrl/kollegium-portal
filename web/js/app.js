@@ -4138,24 +4138,52 @@ async function loadAudit() {
 }
 
 function auditPendingCareerApplications() {
-  return auditCareerApplications.filter((application) =>
-    application.status === "pending" &&
-    (application.promotion_data?.practiceSubmittedAt || application.interview_status === "ready"));
+  return auditCareerApplications.filter((application) => {
+    if (application.status !== "pending" || application.career_requirements_complete !== true ||
+        application.career_path_type === "trainee-legacy") return false;
+    return Boolean(application.promotion_data?.practiceSubmittedAt) ||
+      (application.career_path_type === "lawyer-interview" && application.interview_status === "ready");
+  });
 }
 
 function renderAuditPendingApplications() {
   const container = $("#audit-pending-applications");
-  if (!container) return;
+  const accountsContainer = $("#audit-pending-accounts");
+  if (!container || !accountsContainer) return;
   const pendingOnly = $("#audit-pending-review").checked;
   container.classList.toggle("hidden", !pendingOnly);
+  accountsContainer.classList.toggle("hidden", !pendingOnly);
   if (!pendingOnly) return;
+
+  const pendingAccounts = auditMembers.filter((member) => member.status === "pending");
+  accountsContainer.innerHTML = pendingAccounts.length
+    ? `<div class="appeal-list-section">
+        <h3>Регистрации, ожидающие допуска к порталу</h3>
+        ${pendingAccounts.map((member) => `<article class="laws-item">
+          <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <h3>${escapeHtml(member.display_name)} · ${escapeHtml(member.role)}</h3>
+            ${statusBadge("pending")}
+          </div>
+          <p>Логин: ${escapeHtml(member.username)} · зарегистрирован ${escapeHtml(member.created_at || "дата неизвестна")}</p>
+          <div class="table-actions" style="margin-top:10px">
+            <button class="btn btn-gold" type="button" data-action="audit-open-pending-account"
+              data-id="${Number(member.id)}">Рассмотреть доступ</button>
+          </div>
+        </article>`).join("")}
+      </div>`
+    : `<div class="appeal-list-section"><h3>Регистрации, ожидающие допуска к порталу</h3>${emptyState("Нет новых регистраций, ожидающих одобрения.")}</div>`;
+
   const applications = auditPendingCareerApplications();
-  renderAppeals(applications, {
-    target: container,
-    includeAppeals: false,
-    careerHeading: "Заявки на повышение, ожидающие решения",
-    emptyMessage: "Нет заявок на повышение, ожидающих решения."
-  });
+  if (applications.length) {
+    renderAppeals(applications, {
+      target: container,
+      includeAppeals: false,
+      careerHeading: "Завершённые заявки на повышение, ожидающие решения",
+      emptyMessage: "Нет заявок на повышение, ожидающих решения."
+    });
+  } else {
+    container.innerHTML = `<div class="appeal-list-section"><h3>Завершённые заявки на повышение, ожидающие решения</h3>${emptyState("Нет заявок: все обязательные этапы должны быть выполнены до рассмотрения.")}</div>`;
+  }
 }
 
 function renderAuditHistory() {
@@ -5375,6 +5403,7 @@ async function handleAction(button) {
   else if (action === "approve-personnel-audit") await approvePersonnelAuditDecision();
   else if (action === "save-personnel-audit") await savePersonnelAuditDraft();
   else if (action === "close-audit-drawer") closeAuditDrawer();
+  else if (action === "audit-open-pending-account") openAuditDrawer(button.dataset.id);
   else if (action === "audit-open-history") {
     const record = auditHistoricalRecords.find((item) => Number(item.audit_id) === Number(button.dataset.id));
     if (record) openAuditDrawer(record.user_id, record.audit_id);

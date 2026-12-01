@@ -652,6 +652,17 @@ responses["/api/applications-career"].applications = [{
   general_rp_practice_cases: [],
   general_rp_practice_required_count: 18,
   general_rp_practice_completed_count: 18
+}, {
+  id: 402,
+  type: "exam",
+  stage_role: "Стажер КА",
+  requested_role: "Юрист",
+  status: "pending",
+  user_id: 2,
+  display_name: "Стажёр с незавершённым маршрутом",
+  career_path_type: "trainee-legacy",
+  career_requirements_complete: false,
+  promotion_data: { practiceSubmittedAt: "2026-01-12 12:00:00" }
 }];
 await window.navigate("audit");
 const auditSearch = document.querySelector("#audit-search");
@@ -673,9 +684,18 @@ auditSearch.dispatchEvent(new window.Event("input", { bubbles: true }));
 const pendingAuditFilter = document.querySelector("#audit-pending-review");
 pendingAuditFilter.checked = true;
 pendingAuditFilter.dispatchEvent(new window.Event("change", { bubbles: true }));
-check(document.querySelector("#audit-pending-applications")?.textContent.includes("Заявки на повышение") &&
-  !document.querySelector("#audit-pending-applications")?.classList.contains("hidden"),
-"Фильтр ожидания должен показывать заявки на повышение вместе с ожидающими решения сотрудниками.");
+check(document.querySelector("#audit-pending-accounts")?.textContent.includes("Новый сотрудник") &&
+  document.querySelector("#audit-pending-accounts [data-action='audit-open-pending-account']") &&
+  !document.querySelector("#audit-pending-accounts")?.classList.contains("hidden") &&
+  document.querySelector("#audit-pending-applications")?.textContent.includes("Заявка #401") &&
+  !document.querySelector("#audit-pending-applications")?.textContent.includes("Заявка #402"),
+"Фильтр ожидания должен показывать регистрации для одобрения и скрывать незавершённые карьерные заявки.");
+document.querySelector("#audit-pending-accounts [data-action='audit-open-pending-account']")
+  ?.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+await wait(25);
+check(document.querySelector('#audit-drawer [data-action="update-member-status"]')?.textContent.trim() === "Одобрить",
+"Кнопка ожидающей регистрации должна открывать карточку с действием одобрения доступа.");
+await window.closeAuditDrawer();
 pendingAuditFilter.checked = false;
 pendingAuditFilter.dispatchEvent(new window.Event("change", { bubbles: true }));
 await window.navigate("giveaway");
