@@ -6651,16 +6651,27 @@ ${examples}
             const lawBundle = hasCareerLawBundle(promotionData);
             const lawyerPromotionPath = canSeePractice && isLawyerCareerPromotion(item, promotionData);
             const careerPathBundle = canSeePractice && (lawBundle || lawyerPromotionPath);
-            const careerRpProgress = canSeePractice && lawBundle && item.stage_role === "Стажер КА"
+            const traineeLearningApplication = canSeePractice && item.type === "exam" &&
+              item.stage_role === "Стажер КА" && promotionData.traineeLearningVersion === 1;
+            const legacyTraineeApplication = canSeePractice && item.type === "exam" &&
+              item.stage_role === "Стажер КА" && lawBundle && !traineeLearningApplication;
+            const careerRpProgress = canSeePractice && lawBundle && item.stage_role === "Стажер КА" &&
+              !traineeLearningApplication && !legacyTraineeApplication
               ? getCareerRpPracticeState(db, item.user_id, item.stage_role)
               : null;
+            const traineeLearningProgress = canSeePractice && item.stage_role === "Стажер КА"
+              ? getTraineeLearningProgress(db, item.user_id)
+              : null;
+            const traineeLearningComplete = Boolean(traineeLearningProgress?.video_completed_at &&
+              traineeLearningProgress.quiz_passed_at && traineeLearningProgress.case_status === "accepted");
             const generalRpProgress = lawyerPromotionPath
               ? getGeneralRpPracticeState(db, item.user_id)
               : null;
             const careerLawPassedSubjects = canSeePractice && item.stage_role === "Стажер КА"
               ? getCareerLawPasses(db, item.user_id, item.stage_role)
               : [];
-            const promotionPractice = canSeePractice
+            const promotionPractice = canSeePractice && !traineeLearningApplication &&
+              !legacyTraineeApplication
               ? getPromotionPracticeSlots(db, item.user_id, item.stage_role, item.id, {
                 lawBundle: careerPathBundle
               })
@@ -6669,9 +6680,14 @@ ${examples}
               ? lawyerPromotionPath
                 ? generalRpProgress.completedCaseIds.length >= generalRpProgress.requiredCount &&
                   promotionPracticeIsComplete(db, item.user_id, item.stage_role, { lawBundle: true })
-                : careerLawExamSubjects.every((subject) => careerLawPassedSubjects.includes(subject)) &&
-                careerRpProgress.completedCaseIds.length >= careerRpProgress.requiredCount &&
-                promotionPracticeIsComplete(db, item.user_id, item.stage_role, { lawBundle: true })
+                : traineeLearningApplication
+                  ? careerLawExamSubjects.every((subject) => careerLawPassedSubjects.includes(subject)) &&
+                    traineeLearningComplete
+                  : legacyTraineeApplication
+                    ? false
+                    : careerLawExamSubjects.every((subject) => careerLawPassedSubjects.includes(subject)) &&
+                      careerRpProgress.completedCaseIds.length >= careerRpProgress.requiredCount &&
+                      promotionPracticeIsComplete(db, item.user_id, item.stage_role, { lawBundle: true })
               : null;
             return {
               ...item,
@@ -6680,10 +6696,17 @@ ${examples}
               promotion_data: promotionData,
               career_path_type: lawyerPromotionPath
                 ? "lawyer-interview"
-                : lawBundle ? "trainee-law-bundle" : "",
+                : traineeLearningApplication ? "trainee-learning"
+                  : legacyTraineeApplication ? "trainee-legacy"
+                    : lawBundle ? "trainee-law-bundle" : "",
               review_data: parseStoredJson(item.review_data_json, "проверка заявки"),
               promotion_practice: promotionPractice,
               career_law_passed_subjects: careerLawPassedSubjects,
+              trainee_learning_progress: traineeLearningProgress ? {
+                videoCompleted: Boolean(traineeLearningProgress.video_completed_at),
+                quizPassed: Boolean(traineeLearningProgress.quiz_passed_at),
+                caseAccepted: traineeLearningProgress.case_status === "accepted"
+              } : null,
               rp_practice_cases: careerRpProgress
                 ? careerRpProgress.cases.map((scenario) => ({
                   ...scenario,
@@ -7448,12 +7471,15 @@ ${examples}
             const member = db.prepare("SELECT role FROM users WHERE id = ?").get(item.user_id);
             const stageRole = item.stage_role || member.role;
             if (stageRole === "Стажер КА") {
+              if (itemPromotionData.traineeLearningVersion !== 1) {
+                throw new HttpError(409, "Это устаревшая заявка по экзаменам. Стажёру нужно пройти маршрут «Мой путь» и отправить новую заявку.");
+              }
               const traineeProgress = getTraineeLearningProgress(db, item.user_id);
               const passedSubjects = getCareerLawPasses(db, item.user_id, stageRole);
               if (!traineeProgress.video_completed_at || !traineeProgress.quiz_passed_at ||
                   careerLawExamSubjects.some((subject) => !passedSubjects.includes(subject)) ||
                   traineeProgress.case_status !== "accepted") {
-                throw new HttpError(409, "Одобрить повышение стажёра можно только после всех пяти этапов обучения и принятого IC-кейса.");
+                throw new HttpError(409, "Для повышения стажёра завершите видео и тест по нему, сдайте АК/УК/ПК и дождитесь принятия IC-кейса наставником.");
               }
             }
             if (lawyerCareerPath) {
@@ -7835,7 +7861,7 @@ ${examples}
             const completedSubjects = db.prepare(`SELECT subject FROM career_law_exam_passes
               WHERE user_id = ? AND stage_role = ?`).all(user.id, user.role).map((item) => item.subject);
             if (completedSubjects.length === careerLawExamSubjects.length &&
-                ["Стажер КА", "Юрист"].includes(user.role)) {
+                user.role === "Юрист") {
               const existing = db.prepare(`SELECT id, promotion_data_json FROM applications
                 WHERE user_id = ? AND type = 'exam' AND stage_role = ? AND career_flow = 1 AND status = 'pending'
                   ORDER BY id DESC`).all(user.id, user.role).find((item) =>

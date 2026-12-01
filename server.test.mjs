@@ -2255,6 +2255,29 @@ test("AK UK PK seals create staged promotion requests and reset after decisions"
     };
 
     assert.equal((await candidate("/api/exams/law-progress")).data.passedSubjects.length, 3);
+    assert.equal((await deputy("/api/applications")).data.applications
+      .filter((item) => item.type === "exam" && item.stage_role === "Стажер КА").length, 0);
+    const legacyApplicationId = Number(db.prepare(`INSERT INTO applications
+      (user_id, type, requested_role, stage_role, study_read_at, interview_status,
+        career_flow, details, promotion_data_json)
+      VALUES (?, 'exam', 'Юрист', 'Стажер КА', CURRENT_TIMESTAMP, 'not_required', 1, ?, ?)`)
+      .run(bundleTraineeId, "Автоматическая заявка: сданы экзамены по АК, УК и ПК.",
+        JSON.stringify({
+          lawTests: ["ak", "uk", "pk"],
+          practiceSubmittedAt: new Date().toISOString()
+        })).lastInsertRowid);
+    const legacyApplication = (await deputy("/api/applications")).data.applications
+      .find((item) => Number(item.id) === legacyApplicationId);
+    assert.equal(legacyApplication.career_path_type, "trainee-legacy");
+    assert.equal(legacyApplication.career_requirements_complete, false);
+    assert.deepEqual(legacyApplication.trainee_learning_progress, {
+      videoCompleted: true, quizPassed: true, caseAccepted: false
+    });
+    const blockedLegacyApproval = await head(`/api/applications/${legacyApplicationId}/review`, "PATCH", {
+      status: "approved", criteria: { headApproved: true }
+    });
+    assert.equal(blockedLegacyApproval.status, 409);
+    assert.match(blockedLegacyApproval.data.error, /устаревшая заявка/);
     assert.equal((await candidate("/api/trainee-path/case", "POST", {
       decisionIndex: 0
     })).status, 201);
@@ -2270,6 +2293,10 @@ test("AK UK PK seals create staged promotion requests and reset after decisions"
     assert.equal(firstRequestRecord.requested_role, "Юрист");
     assert.deepEqual(firstRequestRecord.promotion_data.lawTests, ["ak", "uk", "pk"]);
     assert.equal(firstRequestRecord.promotion_data.traineeLearningVersion, 1);
+    assert.equal(firstRequestRecord.career_requirements_complete, true);
+    assert.deepEqual(firstRequestRecord.trainee_learning_progress, {
+      videoCompleted: true, quizPassed: true, caseAccepted: true
+    });
     assert.equal((await candidate(`/api/applications/${firstRequestId}/promotion-practice/submit`, "POST", {})).status, 403);
     assert.equal((await candidate(`/api/exams/current?subject=ak`)).status, 409);
     assert.equal((await head(`/api/applications/${firstRequestId}/review`, "PATCH", {

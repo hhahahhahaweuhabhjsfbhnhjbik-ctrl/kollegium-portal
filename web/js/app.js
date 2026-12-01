@@ -2180,6 +2180,7 @@ function renderCareerRequirements({
   cases = [],
   requiredCaseCount = 0,
   completedCaseCount = 0,
+  traineeLearning = null,
   generalRpCases = [],
   generalRpRequiredCount = 0,
   generalRpCompletedCount = 0,
@@ -2197,6 +2198,11 @@ function renderCareerRequirements({
     subjects.forEach(([subject, label]) => {
       rows.push(renderCareerRequirementRow(label, passedSubjects.includes(subject)));
     });
+  }
+  if (stageRole === "Стажер КА" && traineeLearning) {
+    rows.push(renderCareerRequirementRow("Видео-лекция", traineeLearning.videoCompleted));
+    rows.push(renderCareerRequirementRow("Тест по видео", traineeLearning.quizPassed));
+    rows.push(renderCareerRequirementRow("IC-кейс принят наставником", traineeLearning.caseAccepted));
   }
   if (requiredCaseCount > 0) {
     rows.push(renderCareerRequirementRow(
@@ -2319,6 +2325,8 @@ function renderAppeals(applications, {
     const lawBundle = Array.isArray(data.lawTests) &&
       ["ak", "uk", "pk"].every((subject) => data.lawTests.includes(subject));
     const lawyerPath = item.career_path_type === "lawyer-interview";
+    const traineeLearningPath = item.career_path_type === "trainee-learning";
+    const legacyTraineeApplication = item.career_path_type === "trainee-legacy";
     const careerBundle = lawBundle || lawyerPath;
     const submitted = Boolean(data.practiceSubmittedAt);
     const requirements = careerBundle
@@ -2329,6 +2337,7 @@ function renderAppeals(applications, {
         cases: item.rp_practice_cases || [],
         requiredCaseCount: Number(item.rp_practice_required_count || 0),
         completedCaseCount: Number(item.rp_practice_completed_count || 0),
+        traineeLearning: item.trainee_learning_progress,
         generalRpCases: item.general_rp_practice_cases || [],
         generalRpRequiredCount: Number(item.general_rp_practice_required_count || 0),
         generalRpCompletedCount: Number(item.general_rp_practice_completed_count || 0),
@@ -2337,7 +2346,8 @@ function renderAppeals(applications, {
       })
       : "";
     const canReview = Number(item.user_id) !== Number(currentUser.id) && item.status === "pending" &&
-      submitted && (!careerBundle || item.career_requirements_complete === true) &&
+      submitted && !legacyTraineeApplication &&
+      (!careerBundle || item.career_requirements_complete === true) &&
       (managerRoles.includes(currentUser.role) || currentUser.hasFullGkaAccess ||
         (currentUser.role === "Ст.Адвокат" && item.stage_role === "Стажер КА"));
     const interviewDecision = data.interviewDecision || "";
@@ -2355,7 +2365,7 @@ function renderAppeals(applications, {
       actions = `<button class="btn btn-gold" type="button" data-action="review-career-promotion" data-id="${Number(item.id)}" data-status="approved">Принять</button>
         <button class="btn" type="button" data-action="review-career-promotion" data-id="${Number(item.id)}" data-status="rejected">Отклонить</button>`;
     }
-    const practice = submitted
+    const practice = submitted && !traineeLearningPath
       ? (item.promotion_practice || []).map((slot) => {
         if (slot.skipped) {
           return `<li><strong>Слот ${Number(slot.slotNo)}:</strong> пропущен</li>`;
@@ -2371,7 +2381,11 @@ function renderAppeals(applications, {
       passed: `прошёл · проверил ${data.interviewResultByName || "руководитель"}`,
       failed: `не прошёл · проверил ${data.interviewResultByName || "руководитель"}`
     }[interviewDecision] || (item.interview_status === "ready" ? "ожидает принятия" : "не назначен");
-    const progressLabel = lawyerPath
+    const progressLabel = legacyTraineeApplication
+      ? "Старая автозаявка по экзаменам. Пройдите маршрут «Мой путь» и отправьте новую заявку."
+      : traineeLearningPath
+        ? "Заявка отправлена после прохождения маршрута «Мой путь»."
+        : lawyerPath
       ? `Ситуационные кейсы: ${Number(item.general_rp_practice_completed_count || 0)}/${Number(item.general_rp_practice_required_count || 18)} · Совместные вызовы по одобренным отчётам: ${(item.promotion_practice || []).length}/2 · Обзвон: ${interviewStateLabel}`
       : lawBundle && item.stage_role === "Стажер КА"
         ? `Тесты АК/УК/ПК: ${Array.isArray(item.career_law_passed_subjects) ? item.career_law_passed_subjects.length : 0}/3 · AI Case: ${Number(item.rp_practice_completed_count || 0)}/${Number(item.rp_practice_required_count || 3)} необходимых`
@@ -2388,7 +2402,7 @@ function renderAppeals(applications, {
         : "Черновик этапа: завершите практику и отметьте готовность к обзвону.")}</p>
       <div class="meta text-muted">${progressLabel}</div>
       ${requirements}
-      ${submitted ? `<details class="career-practice-evidence"><summary>Практика задержаний · доказательства</summary><ol>${practice}</ol></details>` : ""}
+      ${submitted && !traineeLearningPath && !legacyTraineeApplication ? `<details class="career-practice-evidence"><summary>Практика задержаний · доказательства</summary><ol>${practice}</ol></details>` : ""}
       ${actions ? `<div class="table-actions" style="margin-top:10px">${actions}</div>` : ""}
     </article>`;
   });
