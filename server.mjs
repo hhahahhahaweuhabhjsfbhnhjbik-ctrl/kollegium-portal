@@ -4229,7 +4229,7 @@ export function createPortalServer(options = {}) {
       const pathname = requestUrl.pathname;
       const maintenanceMode = db.prepare("SELECT value FROM portal_settings WHERE key = 'maintenance_mode'").get()?.value === "on";
       if (maintenanceMode && !(
-        (pathname === "/api/health" && req.method === "GET") ||
+        (pathname === "/api/health" && ["GET", "HEAD"].includes(req.method)) ||
         (pathname === "/assets/holiday-maintenance-snowman.gif" && req.method === "GET")
       )) {
         res.writeHead(503, {
@@ -4369,13 +4369,24 @@ export function createPortalServer(options = {}) {
           return;
         }
 
-        if (pathname === "/api/health" && req.method === "GET") {
-          return sendJson(res, 200, {
+        if (pathname === "/api/health" && ["GET", "HEAD"].includes(req.method)) {
+          const health = {
             ok: true,
             apiVersion: 4,
             maintenance: maintenanceMode,
             aiConfigured: Boolean(getOpenRouterApiKey(options))
-          });
+          };
+          if (req.method === "HEAD") {
+            const body = JSON.stringify(health);
+            res.writeHead(200, {
+              "content-type": "application/json; charset=utf-8",
+              "content-length": Buffer.byteLength(body),
+              "cache-control": "no-store",
+              "x-content-type-options": "nosniff"
+            });
+            return res.end();
+          }
+          return sendJson(res, 200, health);
         }
 
         if (pathname === "/api/auth/register" && req.method === "POST") {

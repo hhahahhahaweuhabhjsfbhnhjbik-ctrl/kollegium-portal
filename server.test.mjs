@@ -1392,6 +1392,10 @@ test("desktop server serves the portal and shuts down cleanly", async () => {
     assert.match(dockerfile, /^COPY photozot \.\/photozot$/m);
     const health = await fetch(`http://127.0.0.1:${portal.port}/api/health`);
     assert.deepEqual(await health.json(), { ok: true, apiVersion: 4, maintenance: false, aiConfigured: false });
+    const healthHead = await fetch(`http://127.0.0.1:${portal.port}/api/health`, { method: "HEAD" });
+    assert.equal(healthHead.status, 200);
+    assert.equal(healthHead.headers.get("content-type"), "application/json; charset=utf-8");
+    assert.equal(await healthHead.text(), "");
 
     portal.server.portalDb.prepare(`INSERT INTO portal_settings (key, value)
       VALUES ('maintenance_mode', 'on') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
@@ -1403,6 +1407,9 @@ test("desktop server serves the portal and shuts down cleanly", async () => {
     assert.equal(maintenanceSnowman.headers.get("content-type"), "image/gif");
     const maintenanceHealth = await fetch(`http://127.0.0.1:${portal.port}/api/health`);
     assert.deepEqual(await maintenanceHealth.json(), { ok: true, apiVersion: 4, maintenance: true, aiConfigured: false });
+    const maintenanceHealthHead = await fetch(`http://127.0.0.1:${portal.port}/api/health`, { method: "HEAD" });
+    assert.equal(maintenanceHealthHead.status, 200);
+    assert.equal(await maintenanceHealthHead.text(), "");
 
     portal.server.portalDb.prepare("UPDATE portal_settings SET value = 'off' WHERE key = 'maintenance_mode'").run();
     assert.equal((await fetch(`http://127.0.0.1:${portal.port}/`)).status, 200);
