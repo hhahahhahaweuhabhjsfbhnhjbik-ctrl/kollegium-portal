@@ -202,6 +202,12 @@ node tools/discord-check.mjs --network    # токен бота, сервер, �
 
 ## Публикация в интернете
 
+### Vercel как внешний адрес портала
+
+Корневой `vercel.json` настраивает Vercel как reverse proxy: все пути сайта передаются на `https://kollegium-portal.duckdns.org`. Чтобы получить постоянный адрес Vercel, импортируйте этот GitHub-репозиторий в Vercel и используйте назначенный проекту домен `*.vercel.app`. Для этого режима не запускайте `server.mjs` как Vercel Function: Node.js-сервер, SQLite и Discord-бот продолжают работать на Oracle.
+
+После первого деплоя добавьте адрес Vercel в Discord Developer Portal → OAuth2 → Redirects и задайте на Oracle в `.env` точный `DISCORD_REDIRECT_URI=https://<домен-проекта>.vercel.app/api/discord/callback`, затем перезапустите портал. Прямая ссылка DuckDNS останется доступна отдельно; она не проходит через Vercel. Поэтому этот вариант добавляет альтернативный входной адрес, но сам по себе не защищает Oracle от запросов, которые идут напрямую на DuckDNS.
+
 Для внешнего доступа разместите приложение за HTTPS reverse proxy. Не выставляйте сервер напрямую в интернет по HTTP. Установите в окружении `NODE_ENV=production` и `COOKIE_SECURE=true`; задайте необходимые переменные до запуска:
 
 - `HOST` — адрес привязки Node.js; для reverse proxy обычно `127.0.0.1`.
