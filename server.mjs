@@ -946,6 +946,7 @@ function createDatabase(dbPath) {
       state_hash TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       expires_at INTEGER NOT NULL,
+      redirect_uri TEXT,
       used_at TEXT
     );
     CREATE TABLE IF NOT EXISTS password_resets (
@@ -1475,6 +1476,10 @@ function createDatabase(dbPath) {
     CREATE INDEX IF NOT EXISTS personnel_audit_events_target_idx ON personnel_audit_events(target_user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS academy_materials_category_idx ON academy_materials(category, updated_at DESC);
   `);
+  const discordLinkStateColumns = db.prepare("PRAGMA table_info(discord_link_states)").all();
+  if (!discordLinkStateColumns.some((item) => item.name === "redirect_uri")) {
+    db.exec("ALTER TABLE discord_link_states ADD COLUMN redirect_uri TEXT");
+  }
   const promotionDecreeItemColumns = db.prepare("PRAGMA table_info(promotion_decree_items)").all();
   if (!promotionDecreeItemColumns.some((item) => item.name === "user_id")) {
     db.exec("ALTER TABLE promotion_decree_items ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL");
@@ -3682,9 +3687,46 @@ export function createPortalServer(options = {}) {
     clientId: options.discordClientId ?? process.env.DISCORD_CLIENT_ID ?? "",
     clientSecret: options.discordClientSecret ?? process.env.DISCORD_CLIENT_SECRET ?? "",
     redirectUri: options.discordRedirectUri ?? process.env.DISCORD_REDIRECT_URI ?? "",
+    redirectUris: [
+      ...(Array.isArray(options.discordRedirectUris)
+        ? options.discordRedirectUris
+        : String(options.discordRedirectUris ?? process.env.DISCORD_REDIRECT_URIS ?? "")
+          .split(",").map((uri) => uri.trim()).filter(Boolean)),
+      "https://kollegium-portal.duckdns.org/api/discord/callback",
+      "https://kollegium-portal.vercel.app/api/discord/callback"
+    ],
     botToken: options.discordBotToken ?? process.env.DISCORD_BOT_TOKEN ?? "",
     guildId: options.discordGuildId ?? process.env.DISCORD_GUILD_ID ?? ""
   };
+  const getDiscordRedirectUri = (req) => {
+    const origin = req.headers.origin;
+    if (!origin) return discord.redirectUri;
+    let requestOrigin;
+    try {
+      requestOrigin = new URL(origin);
+    } catch {
+      throw new HttpError(400, "Источник Discord OAuth некорректен.");
+    }
+    if (requestOrigin.origin !== origin || requestOrigin.pathname !== "/" ||
+        requestOrigin.search || requestOrigin.hash) {
+      throw new HttpError(400, "Источник Discord OAuth некорректен.");
+    }
+    const callbackUri = new URL("/api/discord/callback", requestOrigin).toString();
+    const allowedRedirectUris = [discord.redirectUri, ...discord.redirectUris];
+    if (!allowedRedirectUris.includes(callbackUri)) {
+      throw new HttpError(403, "Для этого адреса не настроен Discord OAuth callback.");
+    }
+    return callbackUri;
+  };
+  const allowedRequestOrigins = new Set([discord.redirectUri, ...discord.redirectUris]
+    .map((uri) => {
+      try {
+        return new URL(uri).origin;
+      } catch {
+        return "";
+      }
+    })
+    .filter(Boolean));
   const discordPresenceProvider = options.discordPresenceProvider || (() => "offline");
   const discordRoleIds = options.discordRoleIds || {
     "Стажер КА": process.env.DISCORD_ROLE_TRAINEE || "",
@@ -4263,7 +4305,7 @@ export function createPortalServer(options = {}) {
               client_secret: discord.clientSecret,
               grant_type: "authorization_code",
               code,
-              redirect_uri: discord.redirectUri
+              redirect_uri: stateRecord.redirect_uri || discord.redirectUri
             }),
             signal: AbortSignal.timeout(8000)
           });
@@ -4550,7 +4592,7 @@ export function createPortalServer(options = {}) {
         if (pathname === "/api/auth/logout" && req.method === "POST") {
           const session = getSession(db, req);
           if (session) {
-            assertCsrf(req, session);
+            assertCsrf(req, session, allowedRequestOrigins);
             db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(session.token_hash);
           }
           clearSessionCookie(res, cookieSecure);
@@ -4560,7 +4602,7 @@ export function createPortalServer(options = {}) {
         const session = getSession(db, req);
         if (!session) throw new HttpError(401, "Войдите в аккаунт, чтобы продолжить.");
         const user = publicUser(db, session.user_id);
-        if (req.method !== "GET") assertCsrf(req, session);
+        if (req.method !== "GET") assertCsrf(req, session, allowedRequestOrigins);
         if (user.status !== "active") throw new HttpError(403, "Аккаунт ожидает одобрения ГКА или приостановлен.");
         if (interviewLockState(db, user.id)) {
           throw new HttpError(423, "Вы проходите обзвон. Портал временно недоступен до решения ГКА или ЗГКА.");
@@ -5086,19 +5128,20 @@ ${examples}
           if (!discord.clientId || !discord.clientSecret || !discord.redirectUri) {
             throw new HttpError(503, "Владелец портала ещё не настроил Discord OAuth в .env.");
           }
-          const callback = new URL(discord.redirectUri);
+          const redirectUri = getDiscordRedirectUri(req);
+          const callback = new URL(redirectUri);
           if (callback.pathname !== "/api/discord/callback" ||
               (callback.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(callback.hostname))) {
             throw new HttpError(503, "DISCORD_REDIRECT_URI должен быть HTTPS URL маршрута /api/discord/callback.");
           }
           const state = randomBytes(32).toString("base64url");
           db.prepare("DELETE FROM discord_link_states WHERE expires_at <= ? OR used_at IS NOT NULL").run(Date.now());
-          db.prepare("INSERT INTO discord_link_states (state_hash,user_id,expires_at) VALUES (?,?,?)")
-            .run(hashToken(state), user.id, Date.now() + 5 * 60 * 1000);
+          db.prepare("INSERT INTO discord_link_states (state_hash,user_id,expires_at,redirect_uri) VALUES (?,?,?,?)")
+            .run(hashToken(state), user.id, Date.now() + 5 * 60 * 1000, redirectUri);
           const authorizeUrl = new URL("https://discord.com/oauth2/authorize");
           authorizeUrl.search = new URLSearchParams({
             client_id: discord.clientId,
-            redirect_uri: discord.redirectUri,
+            redirect_uri: redirectUri,
             response_type: "code",
             scope: "identify",
             state
@@ -10370,9 +10413,20 @@ function getSession(db, req) {
   return session;
 }
 
-function assertCsrf(req, session) {
+function assertCsrf(req, session, allowedOrigins = new Set()) {
   const origin = req.headers.origin;
-  if (origin && new URL(origin).host !== req.headers.host) throw new HttpError(403, "Запрос отклонён: источник не совпадает с сайтом.");
+  if (origin) {
+    let requestOrigin;
+    try {
+      requestOrigin = new URL(origin);
+    } catch {
+      throw new HttpError(403, "Запрос отклонён: источник не совпадает с сайтом.");
+    }
+    if (requestOrigin.origin !== origin ||
+        (requestOrigin.host !== req.headers.host && !allowedOrigins.has(requestOrigin.origin))) {
+      throw new HttpError(403, "Запрос отклонён: источник не совпадает с сайтом.");
+    }
+  }
   if (!safeEqual(req.headers["x-csrf-token"], session.csrf_token)) throw new HttpError(403, "CSRF-токен отсутствует или недействителен. Перезагрузите страницу и войдите снова.");
 }
 

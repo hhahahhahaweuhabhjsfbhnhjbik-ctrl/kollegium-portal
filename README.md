@@ -204,9 +204,14 @@ node tools/discord-check.mjs --network    # токен бота, сервер, �
 
 ### Vercel как внешний адрес портала
 
-Корневой `vercel.json` настраивает Vercel как reverse proxy: все пути сайта передаются на `https://kollegium-portal.duckdns.org`. Чтобы получить постоянный адрес Vercel, импортируйте этот GitHub-репозиторий в Vercel и используйте назначенный проекту домен `*.vercel.app`. Для этого режима не запускайте `server.mjs` как Vercel Function: Node.js-сервер, SQLite и Discord-бот продолжают работать на Oracle.
+Портал доступен по двум адресам: основной — `https://kollegium-portal.duckdns.org`, резервный через Vercel — `https://kollegium-portal.vercel.app`. Vercel проксирует запросы к основному серверу; Node.js, SQLite и Discord-бот продолжают работать на Oracle.
 
-После первого деплоя добавьте адрес Vercel в Discord Developer Portal → OAuth2 → Redirects и задайте на Oracle в `.env` точный `DISCORD_REDIRECT_URI=https://<домен-проекта>.vercel.app/api/discord/callback`, затем перезапустите портал. Прямая ссылка DuckDNS останется доступна отдельно; она не проходит через Vercel. Поэтому этот вариант добавляет альтернативный входной адрес, но сам по себе не защищает Oracle от запросов, которые идут напрямую на DuckDNS.
+Чтобы Discord-вход работал с обоих адресов, добавьте оба callback URL в Discord Developer Portal → OAuth2 → Redirects:
+
+- `https://kollegium-portal.duckdns.org/api/discord/callback`
+- `https://kollegium-portal.vercel.app/api/discord/callback`
+
+Для начала OAuth сервер выберет callback по адресу открытого сайта; адрес сохраняется до завершения входа, чтобы возврат пришёл на тот же домен. Если используются другие домены, добавьте их callback URL в `DISCORD_REDIRECT_URIS` через запятую. Резервный адрес не защищает Oracle от запросов, которые идут напрямую на DuckDNS.
 
 Для внешнего доступа разместите приложение за HTTPS reverse proxy. Не выставляйте сервер напрямую в интернет по HTTP. Установите в окружении `NODE_ENV=production` и `COOKIE_SECURE=true`; задайте необходимые переменные до запуска:
 
@@ -222,7 +227,7 @@ node tools/discord-check.mjs --network    # токен бота, сервер, �
 - `DISCORD_WEBHOOK_HELP` — необязательный webhook канала помощи граждан. Бот создаёт его на канале `🆘-помощь-адвокатам`.
 - `DISCORD_CATEGORY_PORTAL`, `DISCORD_CATEGORY_MANAGEMENT`, `DISCORD_CATEGORY_CASES` — необязательные названия категорий для основных каналов, руководства и приватных обращений.
 - `DISCORD_HEALTH_INTERVAL_MS` — интервал проверки состояния в миллисекундах; по умолчанию 300000 (5 минут).
-- Discord OAuth: задайте `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` и `DISCORD_REDIRECT_URI` (точный callback `/api/discord/callback`).
+- Discord OAuth: задайте `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` и `DISCORD_REDIRECT_URI` (основной точный callback `/api/discord/callback`); дополнительные callback URL укажите в `DISCORD_REDIRECT_URIS`, разделив запятыми.
 - Discord bot: задайте `DISCORD_BOT_TOKEN` и `DISCORD_GUILD_ID`. Пригласите бота с OAuth2 scopes `bot` и `applications.commands`; ему нужны права управления ролями, каналами и webhook. Поставьте роль бота выше управляемых ролей. ID ролей создаются автоматически и хранятся в базе портала; уже заданные `DISCORD_ROLE_*` сохраняются. Команды регистрируются в указанном сервере при запуске бота.
 
 Бот также должен иметь право управлять никнеймами для синхронизации имён. В Discord Developer Portal добавьте callback URL в OAuth2 Redirects для привязки Discord. Пользователь должен состоять на сервере и разрешить личные сообщения от участников сервера, иначе бот не сможет доставить код. Секреты не отправляйте в чат и не сохраняйте в HTML.

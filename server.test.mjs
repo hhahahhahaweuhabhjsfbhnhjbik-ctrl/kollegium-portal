@@ -622,12 +622,13 @@ test("the portal stylesheets can be downloaded in small, reassemblable parts", a
   }
 });
 
-async function createClient(baseUrl) {
+async function createClient(baseUrl, origin = "") {
   let cookie = "";
   let csrf = "";
   const request = async (path, method = "GET", body) => {
     const headers = {};
     if (body !== undefined) headers["content-type"] = "application/json";
+    if (origin) headers.origin = origin;
     if (cookie) headers.cookie = cookie;
     if (csrf) headers["x-csrf-token"] = csrf;
     const response = await fetch(new URL(path, baseUrl), {
@@ -2887,15 +2888,18 @@ test("Discord is optional for staff portal access and remains available to link"
 
 test("Discord avatar is saved when an account is linked", async () => {
   const welcomeEmbeds = [];
+  let tokenRedirectUri = "";
   const server = createPortalServer({
     dbPath: ":memory:",
     cookieSecure: false,
     discordClientId: "test-client",
     discordClientSecret: "test-secret",
     discordRedirectUri: "http://127.0.0.1:3000/api/discord/callback",
+    discordRedirectUris: ["https://backup.example.test/api/discord/callback"],
     discordBotToken: "mock-bot-token",
     discordFetch: async (url, options = {}) => {
       if (url.endsWith("/oauth2/token")) {
+        tokenRedirectUri = new URLSearchParams(options.body).get("redirect_uri");
         return new Response(JSON.stringify({ access_token: "mock-access-token" }), { status: 200 });
       }
       if (url.endsWith("/users/@me")) {
@@ -2922,7 +2926,7 @@ test("Discord avatar is saved when an account is linked", async () => {
     .run("avataruser", `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`, "Профиль", "ГКА", "active");
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
-  const account = await createClient(baseUrl);
+  const account = await createClient(baseUrl, "https://backup.example.test");
 
   try {
     assert.equal((await account("/api/auth/login", "POST", {
@@ -2931,13 +2935,14 @@ test("Discord avatar is saved when an account is linked", async () => {
     const link = await account("/api/discord/link", "POST", {});
     assert.equal(link.status, 200);
     assert.equal(new URL(link.data.authorizeUrl).searchParams.get("redirect_uri"),
-      "http://127.0.0.1:3000/api/discord/callback");
+      "https://backup.example.test/api/discord/callback");
     const state = new URL(link.data.authorizeUrl).searchParams.get("state");
     const callback = await fetch(new URL(`/api/discord/callback?state=${state}&code=mock-code`, baseUrl), {
       headers: { cookie: account.cookie() },
       redirect: "manual"
     });
     assert.equal(callback.status, 303);
+    assert.equal(tokenRedirectUri, "https://backup.example.test/api/discord/callback");
     const profile = await account("/api/auth/me");
     assert.equal(profile.data.user.discordAvatarUrl,
       "https://cdn.discordapp.com/avatars/123456789012345678/avatar-hash.png?size=128");
@@ -2946,6 +2951,35 @@ test("Discord avatar is saved when an account is linked", async () => {
     assert.match(welcomeEmbeds[0].description, /Привет, Профиль!/);
     assert.equal(welcomeEmbeds[0].thumbnail.url, profile.data.user.discordAvatarUrl);
     assert.equal((await account("/api/profile")).status, 200);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});
+
+test("Discord OAuth rejects an unconfigured origin", async () => {
+  const server = createPortalServer({
+    dbPath: ":memory:",
+    cookieSecure: false,
+    discordClientId: "test-client",
+    discordClientSecret: "test-secret",
+    discordRedirectUri: "https://portal.example.test/api/discord/callback"
+  });
+  const db = server.portalDb;
+  const salt = randomBytes(16);
+  const hash = scryptSync("OriginGuardPassword!23", salt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+  });
+  db.prepare("INSERT INTO users (username,password_hash,display_name,role,status) VALUES (?,?,?,?,?)")
+    .run("originuser", `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`, "Профиль", "ГКА", "active");
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const account = await createClient(`http://127.0.0.1:${server.address().port}`, "https://attacker.example.test");
+  try {
+    assert.equal((await account("/api/auth/login", "POST", {
+      username: "originuser", password: "OriginGuardPassword!23"
+    })).status, 200);
+    assert.equal((await account("/api/discord/link", "POST", {})).status, 403);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

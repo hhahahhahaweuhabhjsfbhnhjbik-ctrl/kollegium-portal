@@ -26,7 +26,7 @@ chmod 600 .env
 nano .env
 ```
 
-Set `DOMAIN` to the DuckDNS hostname you registered, and set the Discord OAuth and bot values. `DISCORD_REDIRECT_URI` must be `https://<your-DuckDNS-hostname>/api/discord/callback`. Save `.env` only on the VM; never commit it. DuckDNS gives you a free subdomain, not a Cloudflare-registered domain. To use Cloudflare Registrar instead, you must register a domain there and point its DNS to this VM.
+Set `DOMAIN` to the DuckDNS hostname you registered, and set the Discord OAuth and bot values. `DISCORD_REDIRECT_URI` must be the main site's exact HTTPS callback, such as `https://kollegium-portal.duckdns.org/api/discord/callback`. Add any backup-domain callbacks to `DISCORD_REDIRECT_URIS` as a comma-separated list; add each exact URL to Discord Developer Portal → OAuth2 → Redirects as well. Save `.env` only on the VM; never commit it. DuckDNS gives you a free subdomain, not a Cloudflare-registered domain. To use Cloudflare Registrar instead, you must register a domain there and point its DNS to this VM.
 
 Set `DISCORD_WEBHOOK_LAWYER_TEST` and `DISCORD_WEBHOOK_ATTORNEY_INTERVIEW` in the server-only `.env` to enable the corresponding promotion notifications. Keep webhook URLs out of source code and Git.
 

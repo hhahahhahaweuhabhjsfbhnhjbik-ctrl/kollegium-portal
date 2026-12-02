@@ -1,13 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "rewrites": [
+  "routes": [
     {
-      "source": "/",
-      "destination": "https://kollegium-portal.duckdns.org/"
-    },
-    {
-      "source": "/:path*",
-      "destination": "https://kollegium-portal.duckdns.org/:path*"
+      "src": "^/(.*)$",
+      "dest": "https://kollegium-portal.duckdns.org/$1"
     }
   ]
 }
