@@ -1190,6 +1190,68 @@ test("giveaway management is website-only, role-protected, and preserves configu
   }
 });
 
+test("giveaway leaderboard recovers approved reports added after the weekly backfill", async () => {
+  const server = createPortalServer({ dbPath: ":memory:", cookieSecure: false });
+  const db = server.portalDb;
+  const password = "GiveawayBackfillTestPassword!23";
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+  });
+  const passwordHash = `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`;
+  db.prepare(`INSERT INTO users (username,password_hash,display_name,role,status)
+    VALUES (?,?,?,'ГКА','active')`).run("giveaway-backfill-manager", passwordHash, "Глава");
+  const memberId = Number(db.prepare(`INSERT INTO users (username,password_hash,display_name,role,status)
+    VALUES (?,?,?,'Адвокат','active')`).run(
+    "giveaway-backfill-member", passwordHash, "Участник"
+  ).lastInsertRowid);
+  db.prepare("UPDATE giveaway_state SET enabled = 1 WHERE id = 1").run();
+
+  const weekParts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Europe/Moscow",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const weekPart = (type) => Number(weekParts.find((item) => item.type === type)?.value);
+  const weekStartDate = new Date(Date.UTC(
+    weekPart("year"), weekPart("month") - 1, weekPart("day")
+  ));
+  weekStartDate.setUTCDate(weekStartDate.getUTCDate() - ((weekStartDate.getUTCDay() + 6) % 7));
+  const weekStart = weekStartDate.toISOString().slice(0, 10);
+  db.prepare(`INSERT INTO portal_settings (key,value) VALUES ('giveaway_backfilled_week_start',?)`)
+    .run(weekStart);
+  const insertReport = db.prepare(`INSERT INTO activity_reports
+    (user_id,report_type,occurred_at,reference,details,status)
+    VALUES (?,?,?,?,?,'approved')`);
+  for (let index = 0; index < 31; index += 1) {
+    const reportType = index < 16 ? "call" : "bail";
+    insertReport.run(memberId, reportType, weekStart, `REPORT-${index + 1}`, "Одобренный отчёт");
+  }
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const manager = await createClient(`http://127.0.0.1:${server.address().port}`);
+
+  try {
+    assert.equal((await manager("/api/auth/login", "POST", {
+      username: "giveaway-backfill-manager", password
+    })).status, 200);
+    const firstRead = await manager("/api/giveaway");
+    assert.equal(firstRead.data.totalPoints, 46);
+    assert.equal(firstRead.data.participantCount, 1);
+    assert.deepEqual({
+      calls: firstRead.data.standings[0].calls,
+      bails: firstRead.data.standings[0].bails,
+      points: firstRead.data.standings[0].points
+    }, { calls: 16, bails: 15, points: 46 });
+    assert.equal((await manager("/api/giveaway")).data.totalPoints, 46);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM giveaway_point_entries").get().count, 31);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});
+
 test("Discord warn command accepts only a positive safe personnel audit number", () => {
   assert.equal(parseWarnCommand("!warn #12"), 12);
   assert.equal(parseWarnCommand("!WARN #123"), 123);

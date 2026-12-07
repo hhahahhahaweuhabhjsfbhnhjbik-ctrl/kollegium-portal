@@ -2542,10 +2542,6 @@ export function awardGiveawayPoints(db, targetUserId, points, discordUserId) {
 }
 
 function backfillCurrentWeekGiveawayReports(db, state, week) {
-  const markerKey = "giveaway_backfilled_week_start";
-  const marker = db.prepare("SELECT value FROM portal_settings WHERE key = ?").get(markerKey);
-  if (marker?.value === week.start) return;
-
   db.exec("BEGIN IMMEDIATE");
   try {
     db.prepare(`INSERT OR IGNORE INTO giveaway_report_eligibility (report_id,campaign_epoch,week_start)
@@ -2566,8 +2562,6 @@ function backfillCurrentWeekGiveawayReports(db, state, week) {
         AND e.campaign_epoch = ? AND e.week_start = ?`)
       .run(giveawayPointsPerReport.call, giveawayPointsPerReport.bail,
         state.campaign_epoch, week.start, state.campaign_epoch, week.start);
-    db.prepare(`INSERT INTO portal_settings (key,value) VALUES (?,?)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(markerKey, week.start);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
