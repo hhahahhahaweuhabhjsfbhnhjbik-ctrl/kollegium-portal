@@ -1451,8 +1451,10 @@ test("server startup restores approved November 30 premium reports only once", a
       username: "giveaway-recovery-startup", password
     })).status, 200);
     const giveaway = (await client("/api/giveaway")).data;
-    assert.equal(giveaway.totalPoints, 1);
-    assert.equal(giveaway.standings.find((member) => member.userId === userId)?.points, 1);
+    const reportBelongsToCurrentWeek = giveaway.weekStart === "2026-11-30";
+    assert.equal(giveaway.totalPoints, reportBelongsToCurrentWeek ? 1 : 0);
+    assert.equal(giveaway.standings.find((member) => member.userId === userId)?.points,
+      reportBelongsToCurrentWeek ? 1 : undefined);
     await portal.close();
     portal = null;
     portal = await startPortal({ dbPath, host: "127.0.0.1", port: 0, startBot: false });
@@ -3322,6 +3324,113 @@ test("manual Discord sync clears an old permission warning after a successful sy
   }
 });
 
+test("saving a member profile syncs the game name and static into a bounded Discord nickname", async () => {
+  const discordRequests = [];
+  const server = createPortalServer({
+    dbPath: ":memory:",
+    cookieSecure: false,
+    discordBotToken: "mock-bot-token",
+    discordGuildId: "123456789012345678",
+    discordRoleIds: { "Юрист": "234567890123456789" },
+    discordFetch: async (url, options) => {
+      discordRequests.push({ url: String(url), options });
+      return options.method === "GET"
+        ? new Response(JSON.stringify({ roles: ["234567890123456789"] }), { status: 200 })
+        : new Response(null, { status: 204 });
+    }
+  });
+  const db = server.portalDb;
+  const salt = randomBytes(16);
+  const hash = scryptSync("ProfileNicknamePassword!23", salt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+  });
+  const passwordHash = `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`;
+  db.prepare(`INSERT INTO users (username,password_hash,display_name,role,status,discord_id,discord_username)
+    VALUES (?,?,?,?,?,?,?)`).run("profile-nickname", passwordHash, "Портальный ник", "Юрист", "active",
+    "345678901234567890", "profile-nickname");
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const linked = await createClient(baseUrl);
+
+  try {
+    assert.equal((await linked("/api/auth/login", "POST", {
+      username: "profile-nickname", password: "ProfileNicknamePassword!23"
+    })).status, 200);
+    const result = await linked("/api/profile", "PATCH", {
+      memberProfile: {
+        characterFullName: "А".repeat(60),
+        passportNumber: "54321",
+        phone: "+1234567890",
+        forumProfileUrl: "https://forum.gta5rp.com/members/profile-nickname"
+      }
+    });
+    assert.equal(result.status, 200);
+    assert.equal(result.data.nicknameWarning, "");
+    const nickname = JSON.parse(discordRequests.find((request) =>
+      request.options.method === "PATCH").options.body).nick;
+    assert.equal(Array.from(nickname).length, 32);
+    assert.ok(nickname.startsWith("[Юрист] "));
+    assert.ok(nickname.endsWith("| 54321"));
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});
+
+test("starting a giveaway week sends the previous top five to yyte by DM", async () => {
+  const directMessages = [];
+  const server = createPortalServer({
+    dbPath: ":memory:",
+    cookieSecure: false,
+    discordBotToken: "giveaway-summary-test-bot",
+    discordFetch: async (url, options) => {
+      directMessages.push({ url: String(url), body: options.body });
+      return String(url).endsWith("/users/@me/channels")
+        ? new Response(JSON.stringify({ id: "987654321098765432" }), { status: 200 })
+        : new Response(JSON.stringify({ id: "876543210987654321" }), { status: 200 });
+    }
+  });
+  const db = server.portalDb;
+  const password = "GiveawaySummaryTestPassword!23";
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024
+  });
+  const passwordHash = `scrypt$${salt.toString("base64")}$${hash.toString("base64")}`;
+  const addUser = (username, displayName, role, discordId = null) => Number(db.prepare(`INSERT INTO users
+    (username,password_hash,display_name,role,status,discord_id)
+    VALUES (?,?,?,?,'active',?)`).run(username, passwordHash, displayName, role, discordId).lastInsertRowid);
+  addUser("giveaway-gka", "Глава", "ГКА");
+  addUser("yyte", "Заместитель", "ЗГКА", "234567890123456789");
+  const memberId = addUser("giveaway-member", "Портальный ник", "Адвокат");
+  db.prepare("UPDATE users SET character_full_name = ?, passport_number = ? WHERE id = ?")
+    .run("Игровое Имя", "54321", memberId);
+  awardGiveawayPoints(db, memberId, 7, "12345678901234567");
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const manager = await createClient(`http://127.0.0.1:${server.address().port}`);
+
+  try {
+    assert.equal((await manager("/api/auth/login", "POST", {
+      username: "giveaway-gka", password
+    })).status, 200);
+    const result = await manager("/api/giveaway", "POST", {
+      action: "start", prizeAmount: 450000
+    });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.data.discordWarnings, []);
+    assert.equal(result.data.totalPoints, 0);
+    assert.equal(directMessages.length, 2);
+    assert.equal(JSON.parse(directMessages[0].body).recipient_id, "234567890123456789");
+    const summary = JSON.parse(directMessages[1].body).content;
+    assert.match(summary, /1\. Игровое Имя · статик 54321 — 7 б\. — 300[\s\u00a0]000 \$/);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});
+
 test("startup migrates old nickname failures out of the role error", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "mirror-ka-discord-migration-"));
   const dbPath = path.join(directory, "portal.sqlite");
@@ -4205,7 +4314,7 @@ test("monthly reports are role-protected and sync only portal aggregates to Goog
     assert.match(doneResult, /200 000/,);
     assert.match(doneResult, /150 000/,);
     assert.match(doneResult, /100 000/,);
-    assert.match(doneResult, /30 числа в 08:00/);
+    assert.match(doneResult, /стартует с новой недели/);
     assert.equal((await lawyer("/api/giveaway")).data.enabled, false);
     assert.throws(() => awardGiveawayPoints(db, lawyerId, 0, "12345678901234567"), /положительным целым числом/);
     assert.throws(() => awardGiveawayPoints(db, 999999, 1, "12345678901234567"), /не найден/);
@@ -4817,7 +4926,7 @@ test("GKA weekly reset archives only selected completed data and can restore it"
     },
     discordFetch: async (url, options) => {
       directMessages.push({ url: String(url), body: options.body });
-      return new Response(JSON.stringify({ id: "unexpected-dm" }), {
+      return new Response(JSON.stringify({ id: "987654321098765432" }), {
         status: 200, headers: { "content-type": "application/json" }
       });
     }

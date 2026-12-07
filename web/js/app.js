@@ -1043,7 +1043,10 @@ async function saveTraineeRequiredProfile() {
   currentUser.memberProfileComplete = Boolean(result.memberProfileComplete);
   updateActivityReportProfileGate(currentUser.memberProfileComplete);
   await loadTraineePath();
-  notify("Данные профиля сохранены. Открыт следующий этап — видео-лекция.");
+  const discordWarnings = [result.discordWarning, result.nicknameWarning].filter(Boolean);
+  notify(discordWarnings.length
+    ? `Данные профиля сохранены. Предупреждение Discord: ${discordWarnings.join(" ")}`
+    : "Данные профиля сохранены. Открыт следующий этап — видео-лекция.");
 }
 
 function traineeReviewCardMarkup(item) {
@@ -3982,7 +3985,10 @@ async function saveMemberProfile() {
     ? "Данные профиля сохранены. Обязательные сведения заполнены."
     : "Для обучения и отчётов заполните имя персонажа, паспорт, телефон и ссылку на форум. Почта Discord необязательна.";
   updateActivityReportProfileGate(complete);
-  notify("Данные профиля сохранены. Их можно изменить в любой момент.");
+  const discordWarnings = [result.discordWarning, result.nicknameWarning].filter(Boolean);
+  notify(discordWarnings.length
+    ? `Данные профиля сохранены. Предупреждение Discord: ${discordWarnings.join(" ")}`
+    : "Данные профиля сохранены. Их можно изменить в любой момент.");
 }
 
 function updateActivityReportProfileGate(isComplete) {
@@ -4746,9 +4752,14 @@ async function manageGiveaway(button) {
     body.prizeAmount = prizeAmount;
   }
   const result = await api("/api/giveaway", { method: "POST", body });
-  notify(result.message);
+  const discordWarnings = result.discordWarnings || [];
+  notify(discordWarnings.length
+    ? `${result.message} Ошибки уведомлений: ${discordWarnings.join(" ")}`
+    : result.message);
   await loadGiveaway();
-  $("#giveaway-admin-message").textContent = result.message;
+  $("#giveaway-admin-message").textContent = discordWarnings.length
+    ? `${result.message} ${discordWarnings.join(" ")}`
+    : result.message;
 }
 
 async function updateMemberRole(button) {
@@ -5212,7 +5223,7 @@ async function startNewWeek() {
   const result = await api("/api/weekly-reset", { method: "POST", body: { confirmed: true } });
   const warnings = result.discordWarnings || [];
   notify(warnings.length
-    ? `Новая неделя запущена, архив создан, но отчёт не доставлен в Discord: ${warnings.join(" ")}`
+    ? `Новая неделя запущена, архив создан. Ошибки уведомлений: ${warnings.join(" ")}`
     : "Новая неделя запущена, архив создан. Итоги опубликованы в канале Discord.");
   if (result.run?.counts) await loadAudit();
 }

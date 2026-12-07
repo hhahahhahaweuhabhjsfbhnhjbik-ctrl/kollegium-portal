@@ -2484,7 +2484,7 @@ export function applyGiveawayCommand(db, action, discordUserId, prizeAmount) {
         ...lines,
         "",
         `Премии: 1-е место — ${prizeText(firstPrize)} $, 2-е место — 200 000 $, 3-е место — 150 000 $, 4-е место — 150 000 $, 5-е место — 100 000 $.`,
-        "Следующий конкурс премий стартует с новой недели — 30 числа в 08:00."
+        "Следующий конкурс премий стартует с новой недели."
       ].join("\n");
     }
     if (action === "reset") {
@@ -2692,6 +2692,24 @@ function getGiveawayLeaderboard(db) {
     participantCount: standings.length,
     standings
   };
+}
+
+function formatWeeklyPrizeSummary(db) {
+  const { standings, weekStart, prize } = getGiveawayLeaderboard(db);
+  const prizes = [prize, 200000, 150000, 150000, 100000];
+  const prizeText = (amount) => Number(amount).toLocaleString("ru-RU");
+  const lines = standings.slice(0, 5).map((item, index) => {
+    const member = db.prepare(`SELECT display_name, character_full_name, passport_number
+      FROM users WHERE id = ?`).get(item.userId);
+    const characterName = member.character_full_name?.trim() || member.display_name;
+    const staticNumber = member.passport_number?.trim() || "не указан";
+    return `${index + 1}. ${characterName} · статик ${staticNumber} — ${item.points} б. — ${prizeText(prizes[index])} $`;
+  });
+  return [
+    `Итоги премии за неделю с ${weekStart}`,
+    "",
+    ...(lines.length ? lines : ["За эту неделю участников с баллами нет."])
+  ].join("\n");
 }
 
 export async function runDiscordPortalCommand({
@@ -4032,6 +4050,32 @@ export function createPortalServer(options = {}) {
     }
   }
 
+  async function sendWeeklyPrizeSummaryToYyte(summary) {
+    if (!discord.botToken) return "Личный список премии yyte не отправлен: не настроен DISCORD_BOT_TOKEN.";
+    const recipient = db.prepare(`SELECT discord_id FROM users
+      WHERE username = 'yyte' COLLATE NOCASE AND status = 'active'`).get();
+    if (!recipient) return "Личный список премии не отправлен: активный аккаунт yyte не найден.";
+    if (!/^\d{15,22}$/.test(recipient.discord_id || "")) {
+      return "Личный список премии не отправлен: у аккаунта yyte не привязан Discord.";
+    }
+    try {
+      const channel = await discordBotRequest("POST", "/users/@me/channels", {
+        recipient_id: recipient.discord_id
+      });
+      if (!channel?.id || !/^\d{15,22}$/.test(channel.id)) {
+        throw new Error("Discord не вернул канал личных сообщений.");
+      }
+      await discordBotRequest("POST", `/channels/${channel.id}/messages`, {
+        content: summary,
+        allowed_mentions: { parse: [] }
+      });
+      return "";
+    } catch (error) {
+      console.error("Discord weekly prize DM failed:", error.message);
+      return `Личный список премии yyte не отправлен: ${error.message}`;
+    }
+  }
+
   async function notifyReprimandByDm(target, id, reason, photo, fields) {
     const suppressAttachment = Number(target.id) === governorUserId;
     const preference = db.prepare("SELECT discord_dm_enabled FROM notification_preferences WHERE user_id = ?")
@@ -4111,7 +4155,19 @@ export function createPortalServer(options = {}) {
     const prefix = member.status === "pending" ? "Заявка"
       : member.status === "suspended" ? "Доступ закрыт"
         : member.role;
-    const nickname = Array.from(`[${prefix}] ${member.display_name}`).slice(0, 32).join("");
+    const nicknamePrefix = `[${prefix}] `;
+    const characterName = member.character_full_name?.trim() || member.display_name;
+    const rawStatic = member.passport_number?.trim() || "";
+    const prefixLength = Array.from(nicknamePrefix).length;
+    const staticLimit = Math.max(0, 32 - prefixLength - (rawStatic ? 3 : 0));
+    const staticSuffix = rawStatic
+      ? ` | ${Array.from(rawStatic).slice(0, staticLimit).join("")}`
+      : "";
+    const maxCharacterLength = Math.max(
+      0,
+      32 - prefixLength - Array.from(staticSuffix).length
+    );
+    const nickname = `${nicknamePrefix}${Array.from(characterName).slice(0, maxCharacterLength).join("")}${staticSuffix}`;
     const targetRole = member.status === "active" ? discordRoleIds[member.role] : "";
     if (member.status === "active" && (!targetRole || !/^\d{15,22}$/.test(targetRole))) {
       const warning = `Discord не синхронизирован: не задан корректный Discord role ID для роли «${member.role}».`;
@@ -7881,8 +7937,12 @@ ${examples}
           } else {
             throw new HttpError(400, "Неизвестное действие конкурса.");
           }
+          const weeklyPrizeSummary = action === "start" ? formatWeeklyPrizeSummary(db) : "";
           const message = applyGiveawayCommand(db, commandAction, actorId, prizeAmount);
-          return sendJson(res, 200, { message, ...getGiveawayLeaderboard(db) });
+          const discordWarnings = action === "start"
+            ? [await sendWeeklyPrizeSummaryToYyte(weeklyPrizeSummary)].filter(Boolean)
+            : [];
+          return sendJson(res, 200, { message, discordWarnings, ...getGiveawayLeaderboard(db) });
         }
 
         if (pathname === "/api/reserve" && req.method === "GET") {
@@ -8189,6 +8249,8 @@ ${examples}
           }
           const updates = [];
           const values = [];
+          let discordSyncWarning = "";
+          let discordNicknameWarning = "";
           if (hasMemberProfileUpdate) {
             updates.push("character_full_name = ?", "passport_number = ?", "member_position = ?",
               "phone_number = ?");
@@ -8221,6 +8283,12 @@ ${examples}
           if (updates.length) {
             db.prepare(`UPDATE users SET ${updates.join(", ")} WHERE id = ?`).run(...values, user.id);
           }
+          if (hasMemberProfileUpdate &&
+              (characterFullName !== user.character_full_name || passportNumber !== user.passport_number)) {
+            const syncResult = await syncDiscordMember(user.id);
+            discordSyncWarning = syncResult.syncError;
+            discordNicknameWarning = syncResult.nicknameWarning;
+          }
           const savedMemberProfile = db.prepare(`SELECT character_full_name, passport_number,
               member_position, phone_number, discord_email, forum_profile_url
             FROM users WHERE id = ?`).get(user.id);
@@ -8242,6 +8310,8 @@ ${examples}
               discord_email: savedMemberProfile.discord_email,
               forum_profile_url: savedMemberProfile.forum_profile_url
             }),
+            discordWarning: discordSyncWarning,
+            nicknameWarning: discordNicknameWarning,
             profileBio: profileBio ?? user.profile_bio,
             pinnedCases: pinnedCases ?? parseStoredJson(user.profile_pinned_cases, "закреплённые дела"),
             profileEffect: profileEffect ?? user.profile_effect,
