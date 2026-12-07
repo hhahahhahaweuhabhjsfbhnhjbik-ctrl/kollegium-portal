@@ -1165,8 +1165,14 @@ test("giveaway management is website-only, role-protected, and preserves configu
     assert.equal((await lawyer("/api/giveaway", "POST", {
       action: "start", prizeAmount: 123456
     })).status, 403);
+    assert.equal((await lawyer("/api/giveaway", "POST", {
+      action: "set-prize", prizeAmount: 300000
+    })).status, 403);
     assert.equal((await deputy("/api/giveaway", "POST", {
       action: "start", prizeAmount: 0
+    })).status, 400);
+    assert.equal((await deputy("/api/giveaway", "POST", {
+      action: "set-prize", prizeAmount: 0
     })).status, 400);
 
     const started = await deputy("/api/giveaway", "POST", {
@@ -1176,6 +1182,15 @@ test("giveaway management is website-only, role-protected, and preserves configu
     assert.equal(started.data.enabled, true);
     assert.equal(started.data.prize, 475000);
     const initialEpoch = db.prepare("SELECT campaign_epoch FROM giveaway_state WHERE id = 1").get().campaign_epoch;
+    const lawyerId = db.prepare("SELECT id FROM users WHERE username = ?").get("giveaway-web-lawyer").id;
+    awardGiveawayPoints(db, lawyerId, 3, "12345678901234567");
+    const prizeChanged = await deputy("/api/giveaway", "POST", {
+      action: "set-prize", prizeAmount: 300000
+    });
+    assert.equal(prizeChanged.status, 200);
+    assert.equal(prizeChanged.data.prize, 300000);
+    assert.equal(prizeChanged.data.totalPoints, 3);
+    assert.equal(db.prepare("SELECT campaign_epoch FROM giveaway_state WHERE id = 1").get().campaign_epoch, initialEpoch);
     assert.equal((await deputy("/api/giveaway", "POST", { action: "pause" })).data.enabled, false);
     assert.equal((await deputy("/api/giveaway", "POST", { action: "resume" })).data.enabled, true);
     assert.equal(db.prepare("SELECT campaign_epoch FROM giveaway_state WHERE id = 1").get().campaign_epoch, initialEpoch);

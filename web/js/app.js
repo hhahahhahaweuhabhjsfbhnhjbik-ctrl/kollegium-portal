@@ -4709,6 +4709,7 @@ async function loadGiveaway() {
   adminPanel.classList.toggle("hidden", !data.canManage);
   if (data.canManage) {
     $("#giveaway-prize-input").value = String(Number(data.prize || 300000));
+    $("#giveaway-set-prize").classList.toggle("hidden", Boolean(data.finished));
     $("#giveaway-pause").classList.toggle("hidden", !data.enabled || data.finished);
     $("#giveaway-resume").classList.toggle("hidden", data.enabled || data.finished);
     $("#giveaway-reset").classList.toggle("hidden", data.finished);
@@ -4755,6 +4756,7 @@ async function manageGiveaway(button) {
   const action = button.dataset.giveawayAction;
   const confirmations = {
     start: "Начать новую неделю конкурса? Текущий недельный рейтинг будет сброшен.",
+    "set-prize": `Изменить приз текущей недели на ${Number($("#giveaway-prize-input").value).toLocaleString("ru-RU")} $? Баллы останутся без изменений.`,
     pause: "Приостановить начисление баллов? Накопленный рейтинг сохранится.",
     resume: "Продолжить текущий конкурс?",
     reset: "Сбросить накопленные баллы конкурса без возможности восстановления?",
@@ -4763,7 +4765,7 @@ async function manageGiveaway(button) {
   if (!confirmations[action]) throw new Error("Неизвестное действие конкурса.");
   if (!window.confirm(confirmations[action])) return;
   const body = { action };
-  if (action === "start") {
+  if (action === "start" || action === "set-prize") {
     const prizeAmount = Number($("#giveaway-prize-input").value);
     if (!Number.isSafeInteger(prizeAmount) || prizeAmount < 1 || prizeAmount > 1000000000) {
       throw new Error("Укажите приз целым числом от 1 до 1 000 000 000.");

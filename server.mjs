@@ -8022,12 +8022,12 @@ ${examples}
           const actorId = `portal:${user.id}`;
           let commandAction;
           let prizeAmount;
-          if (action === "start") {
+          if (action === "start" || action === "set-prize") {
             prizeAmount = Number(body.prizeAmount);
             if (!Number.isSafeInteger(prizeAmount) || prizeAmount < 1 || prizeAmount > 1000000000) {
               throw new HttpError(400, "Укажите приз целым числом от 1 до 1 000 000 000.");
             }
-            commandAction = "on";
+            if (action === "start") commandAction = "on";
           } else if (action === "pause") {
             commandAction = "stop";
           } else if (action === "resume") {
@@ -8042,6 +8042,19 @@ ${examples}
             commandAction = "done";
           } else {
             throw new HttpError(400, "Неизвестное действие конкурса.");
+          }
+          if (action === "set-prize") {
+            const state = db.prepare("SELECT finished FROM giveaway_state WHERE id = 1").get();
+            if (Number(state.finished)) {
+              throw new HttpError(409, "Нельзя менять приз завершённой недели.");
+            }
+            db.prepare(`UPDATE giveaway_state SET prize_amount = ?, updated_by_discord_id = ?
+              WHERE id = 1`).run(prizeAmount, actorId);
+            return sendJson(res, 200, {
+              message: `Приз текущей недели изменён на ${prizeAmount.toLocaleString("ru-RU")} $.`,
+              discordWarnings: [],
+              ...getGiveawayLeaderboard(db)
+            });
           }
           const weeklyPrizeSummary = action === "start" ? formatWeeklyPrizeSummary(db) : "";
           const message = applyGiveawayCommand(db, commandAction, actorId, prizeAmount);
