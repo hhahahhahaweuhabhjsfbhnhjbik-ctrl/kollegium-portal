@@ -741,6 +741,7 @@ test("personnel audit calculates scores, enforces reviewer permissions and keeps
     assert.equal(targetAudit.week_calls, 1);
     assert.equal(targetAudit.week_bails, 1);
     assert.equal(targetAudit.week_prosecutor_complaints, 1);
+    assert.equal(targetAudit.profile_character_name, "Профильный персонаж");
     assert.equal(targetAudit.admission_character_name, "Персонаж из заявки");
     assert.equal(targetAudit.admission_passport_id, "ADMISSION-456");
     assert.equal(targetAudit.admission_discord_username, "admission.discord");

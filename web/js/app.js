@@ -4210,6 +4210,10 @@ function renderAuditHistory() {
     : emptyState("Архивных аудитов пока нет.");
 }
 
+function auditMemberCharacterName(member) {
+  return String(member.profile_character_name || member.admission_character_name || "").trim();
+}
+
 function renderAuditMembers() {
   const search = $("#audit-search").value.trim().toLocaleLowerCase("ru");
   const statusLabels = { active: "Активен", pending: "Ожидает одобрения", suspended: "Приостановлен" };
@@ -4235,7 +4239,11 @@ function renderAuditMembers() {
   };
   const members = auditMembers.filter((member) => [
     member.display_name,
+    auditMemberCharacterName(member),
+    member.admission_character_name,
     member.username,
+    member.discord_username,
+    member.admission_discord_username,
     `#${Number(member.id)}`,
     String(Number(member.id)),
     member.role,
@@ -4268,6 +4276,7 @@ function renderAuditMembers() {
   $("#audit-bulk-toolbar").classList.toggle("hidden", auditSelectedIds.size === 0);
   $("#audit-selected-count").textContent = `Выбрано: ${auditSelectedIds.size}`;
   $("#auditTableBody").innerHTML = pageMembers.length ? pageMembers.map((member) => {
+    const characterName = auditMemberCharacterName(member);
     const hasPendingAudit = member.audit_status === "pending" && Number(member.audit_id) > 0;
     const checked = hasPendingAudit && auditSelectedIds.has(Number(member.audit_id));
     const score = Math.max(0, Math.min(100, Number(member.score) || 0));
@@ -4275,7 +4284,10 @@ function renderAuditMembers() {
         <td><input type="checkbox" data-audit-select="${Number(member.audit_id)}"
           aria-label="Выбрать аудит ${escapeHtml(member.display_name)}"
           ${hasPendingAudit ? "" : "disabled"} ${checked ? "checked" : ""}></td>
-        <td><strong>${escapeHtml(member.display_name)}</strong><br><span class="text-muted">#${Number(member.id)} · ${escapeHtml(member.username)}</span></td>
+        <td><strong>${escapeHtml(characterName || member.display_name)}</strong>
+          ${characterName && characterName !== member.display_name
+            ? `<br><span class="text-muted">Аккаунт: ${escapeHtml(member.display_name)}</span>` : ""}
+          <br><span class="text-muted">#${Number(member.id)} · ${escapeHtml(member.username)}</span></td>
         <td>${escapeHtml(displayRole(member))}<br>${member.vacation_until
           ? `<span class="audit-vacation-badge">Отпуск до ${escapeHtml(displayDate(member.vacation_until))}</span>`
           : statusBadge(member.status)}</td>
@@ -4437,6 +4449,9 @@ function renderAuditDrawer(member) {
   const auditPersonalField = (label, value) => `<div class="audit-personal-field">
     <dt>${label}</dt><dd>${escapeHtml(value || "Не указано")}</dd>
   </div>`;
+  const profileCharacterName = String(member.profile_character_name || "").trim();
+  const admissionCharacterName = String(member.admission_character_name || "").trim();
+  const characterName = auditMemberCharacterName(member);
   const forumProfile = String(member.profile_forum_url || "").trim();
   const reprimandForm = $("#reprimand-form");
   const reprimandStaging = $("#audit-reprimand-staging");
@@ -4445,15 +4460,19 @@ function renderAuditDrawer(member) {
     <header class="audit-drawer-header">
       <div class="audit-score-ring" style="--audit-score:${score}%"><strong>${score}%</strong></div>
       <div>
-        <h3 id="audit-drawer-title">${escapeHtml(member.display_name)}</h3>
-        <p class="audit-drawer-meta">#${Number(member.id)} · ${escapeHtml(member.username)} · ${escapeHtml(displayRole(member))}</p>
+        <h3 id="audit-drawer-title">${escapeHtml(characterName || member.display_name)}</h3>
+        <p class="audit-drawer-meta">#${Number(member.id)}${characterName && characterName !== member.display_name
+          ? ` · аккаунт ${escapeHtml(member.display_name)}` : ""} · ${escapeHtml(member.username)} · ${escapeHtml(displayRole(member))}</p>
         <p class="audit-drawer-meta">${escapeHtml(scoreHistoryLabel)}</p>
       </div>
     </header>
     <section class="audit-drawer-section audit-personal-details">
       <h4>Данные вступительной заявки и профиля</h4>
       <dl>
-        ${auditPersonalField("Имя персонажа", member.admission_character_name || member.profile_character_name)}
+        ${auditPersonalField("Имя персонажа", characterName)}
+        ${admissionCharacterName && profileCharacterName &&
+          admissionCharacterName !== profileCharacterName
+          ? auditPersonalField("Имя в заявке на вступление", admissionCharacterName) : ""}
         ${auditPersonalField("Номер паспорта", member.admission_passport_id || member.profile_passport_number)}
         ${auditPersonalField("Discord-ник", member.admission_discord_username || member.discord_username)}
         ${auditPersonalField("Телефон", member.profile_phone_number)}
