@@ -833,18 +833,32 @@ function migrateActivityReportTypes(db) {
 }
 
 function recordGiveawayPointsForApprovedReport(db, report, lawyerTripStatus = report.lawyer_trip_status) {
-  const eligible = db.prepare(`SELECT campaign_epoch, week_start FROM giveaway_report_eligibility
+  const existingEligibility = db.prepare(`SELECT campaign_epoch, week_start FROM giveaway_report_eligibility
     WHERE report_id = ?`).get(report.id);
   const basePoints = giveawayPointsPerReport[report.report_type] || 0;
-  if (!eligible || !basePoints) return;
+  const state = db.prepare("SELECT enabled, campaign_epoch FROM giveaway_state WHERE id = 1").get();
+  if (!basePoints || !state) return;
+  const week = getGiveawayWeekWindow();
+  if (!Number(state.enabled) && !existingEligibility) {
+    db.prepare(`INSERT OR IGNORE INTO giveaway_report_eligibility
+      (report_id,campaign_epoch,week_start) VALUES (?,0,?)`).run(report.id, week.start);
+    return;
+  }
   const tripBonus = report.report_type === "call" &&
     Number(report.lawyer_trip_claimed) === 1 && lawyerTripStatus === "approved" ? 1 : 0;
+  db.prepare(`INSERT INTO giveaway_report_eligibility
+    (report_id,campaign_epoch,week_start) VALUES (?,?,?)
+    ON CONFLICT(report_id) DO UPDATE SET
+      campaign_epoch = excluded.campaign_epoch, week_start = excluded.week_start`)
+    .run(report.id, state.campaign_epoch, week.start);
   db.prepare(`INSERT INTO giveaway_point_entries
     (report_id, user_id, report_type, points, campaign_epoch, week_start)
     VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(report_id) DO UPDATE SET points = excluded.points`)
+    ON CONFLICT(report_id) DO UPDATE SET
+      user_id = excluded.user_id, report_type = excluded.report_type, points = excluded.points,
+      campaign_epoch = excluded.campaign_epoch, week_start = excluded.week_start`)
     .run(report.id, report.user_id, report.report_type, basePoints + tripBonus,
-      eligible.campaign_epoch, eligible.week_start);
+      state.campaign_epoch, week.start);
 }
 
 function addActivityReportLawyerParticipants(db, reports) {
@@ -2409,16 +2423,49 @@ function getGiveawayWeekWindow(now = new Date()) {
     timeZone: "Europe/Moscow",
     year: "numeric",
     month: "2-digit",
-    day: "2-digit"
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
   }).formatToParts(now);
   const part = (type) => Number(parts.find((item) => item.type === type)?.value);
   const start = new Date(Date.UTC(part("year"), part("month") - 1, part("day")));
-  start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+  const daysSinceMonday = (start.getUTCDay() + 6) % 7;
+  const beforeWeeklyCutoff = daysSinceMonday === 0 && part("hour") === 0 && part("minute") === 0;
+  start.setUTCDate(start.getUTCDate() - daysSinceMonday - (beforeWeeklyCutoff ? 7 : 0));
   const end = new Date(start);
   end.setUTCDate(end.getUTCDate() + 6);
   return {
     start: start.toISOString().slice(0, 10),
     end: end.toISOString().slice(0, 10)
+  };
+}
+
+function getGiveawayWeekUtcBounds(week) {
+  const localDateTimeToUtc = (date, hour, minute) => {
+    const localAsUtc = new Date(`${date}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00.000Z`);
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Europe/Moscow",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23"
+    }).formatToParts(localAsUtc);
+    const part = (type) => Number(parts.find((item) => item.type === type)?.value);
+    const zonedAsUtc = Date.UTC(
+      part("year"), part("month") - 1, part("day"), part("hour"), part("minute"), part("second")
+    );
+    return new Date(localAsUtc.getTime() - (zonedAsUtc - localAsUtc.getTime()));
+  };
+  const nextWeekStart = new Date(`${week.start}T00:00:00.000Z`);
+  nextWeekStart.setUTCDate(nextWeekStart.getUTCDate() + 7);
+  const format = (date) => date.toISOString().slice(0, 19).replace("T", " ");
+  return {
+    start: format(localDateTimeToUtc(week.start, 0, 1)),
+    end: format(localDateTimeToUtc(nextWeekStart.toISOString().slice(0, 10), 0, 1))
   };
 }
 
@@ -2542,15 +2589,22 @@ export function awardGiveawayPoints(db, targetUserId, points, discordUserId) {
 }
 
 function backfillCurrentWeekGiveawayReports(db, state, week) {
+  if (Number(state.enabled) !== 1) return;
+  const { start, end } = getGiveawayWeekUtcBounds(week);
   db.exec("BEGIN IMMEDIATE");
   try {
-    db.prepare(`INSERT OR IGNORE INTO giveaway_report_eligibility (report_id,campaign_epoch,week_start)
+    db.prepare(`INSERT INTO giveaway_report_eligibility (report_id,campaign_epoch,week_start)
       SELECT r.id, ?, ? FROM activity_reports r
       WHERE r.status = 'approved' AND r.report_type IN ('call','bail')
-        AND r.occurred_at >= ? AND r.occurred_at <= ?
-        AND NOT EXISTS (SELECT 1 FROM giveaway_report_eligibility e WHERE e.report_id = r.id)`)
-      .run(state.campaign_epoch, week.start, week.start, week.end);
-    db.prepare(`INSERT OR IGNORE INTO giveaway_point_entries
+        AND r.reviewed_at >= ? AND r.reviewed_at < ? AND r.reviewed_at >= ?
+        AND NOT EXISTS (SELECT 1 FROM giveaway_report_eligibility e
+          WHERE e.report_id = r.id AND e.campaign_epoch = 0)
+      ON CONFLICT(report_id) DO UPDATE SET
+        campaign_epoch = excluded.campaign_epoch, week_start = excluded.week_start
+      WHERE giveaway_report_eligibility.campaign_epoch > 0
+        AND giveaway_report_eligibility.week_start != excluded.week_start`)
+      .run(state.campaign_epoch, week.start, start, end, state.updated_at);
+    db.prepare(`INSERT INTO giveaway_point_entries
       (report_id,user_id,report_type,points,campaign_epoch,week_start)
       SELECT r.id,r.user_id,r.report_type,
         CASE r.report_type
@@ -2559,9 +2613,14 @@ function backfillCurrentWeekGiveawayReports(db, state, week) {
         END, ?, ?
       FROM activity_reports r JOIN giveaway_report_eligibility e ON e.report_id = r.id
       WHERE r.status = 'approved' AND r.report_type IN ('call','bail')
-        AND e.campaign_epoch = ? AND e.week_start = ?`)
+        AND r.reviewed_at >= ? AND r.reviewed_at < ? AND r.reviewed_at >= ?
+        AND e.campaign_epoch = ? AND e.week_start = ?
+      ON CONFLICT(report_id) DO UPDATE SET
+        user_id = excluded.user_id, report_type = excluded.report_type, points = excluded.points,
+        campaign_epoch = excluded.campaign_epoch, week_start = excluded.week_start`)
       .run(giveawayPointsPerReport.call, giveawayPointsPerReport.bail,
-        state.campaign_epoch, week.start, state.campaign_epoch, week.start);
+          state.campaign_epoch, week.start, start, end, state.updated_at,
+          state.campaign_epoch, week.start);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");

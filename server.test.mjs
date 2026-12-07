@@ -1190,7 +1190,7 @@ test("giveaway management is website-only, role-protected, and preserves configu
   }
 });
 
-test("giveaway leaderboard recovers approved reports added after the weekly backfill", async () => {
+test("giveaway reports approved at 00:01 enter the new week without duplicating last week", async () => {
   const server = createPortalServer({ dbPath: ":memory:", cookieSecure: false });
   const db = server.portalDb;
   const password = "GiveawayBackfillTestPassword!23";
@@ -1205,7 +1205,7 @@ test("giveaway leaderboard recovers approved reports added after the weekly back
     VALUES (?,?,?,'Адвокат','active')`).run(
     "giveaway-backfill-member", passwordHash, "Участник"
   ).lastInsertRowid);
-  db.prepare("UPDATE giveaway_state SET enabled = 1 WHERE id = 1").run();
+  db.prepare("UPDATE giveaway_state SET enabled = 1, campaign_epoch = 2 WHERE id = 1").run();
 
   const weekParts = new Intl.DateTimeFormat("en-US", {
     timeZone: "Europe/Moscow",
@@ -1219,14 +1219,41 @@ test("giveaway leaderboard recovers approved reports added after the weekly back
   ));
   weekStartDate.setUTCDate(weekStartDate.getUTCDate() - ((weekStartDate.getUTCDay() + 6) % 7));
   const weekStart = weekStartDate.toISOString().slice(0, 10);
+  const previousWeekStartDate = new Date(`${weekStart}T00:00:00.000Z`);
+  previousWeekStartDate.setUTCDate(previousWeekStartDate.getUTCDate() - 7);
+  const previousWeekStart = previousWeekStartDate.toISOString().slice(0, 10);
+  const previousEventDate = new Date(`${weekStart}T00:00:00.000Z`);
+  previousEventDate.setUTCDate(previousEventDate.getUTCDate() - 1);
+  const previousEventDateText = previousEventDate.toISOString().slice(0, 10);
+  const cutoffUtc = new Date(`${weekStart}T00:01:00+03:00`);
+  const approvedAt = cutoffUtc.toISOString().slice(0, 19).replace("T", " ");
+  const approvedBeforeCutoff = new Date(cutoffUtc.getTime() - 1000)
+    .toISOString().slice(0, 19).replace("T", " ");
+  db.prepare("UPDATE giveaway_state SET updated_at = ? WHERE id = 1")
+    .run(approvedBeforeCutoff);
   db.prepare(`INSERT INTO portal_settings (key,value) VALUES ('giveaway_backfilled_week_start',?)`)
     .run(weekStart);
   const insertReport = db.prepare(`INSERT INTO activity_reports
-    (user_id,report_type,occurred_at,reference,details,status)
-    VALUES (?,?,?,?,?,'approved')`);
-  for (let index = 0; index < 31; index += 1) {
+    (user_id,report_type,occurred_at,reference,details,status,reviewed_at)
+    VALUES (?,?,?,?,?,'approved',?)`);
+  const insertPreviousWeekEligibility = db.prepare(`INSERT INTO giveaway_report_eligibility
+    (report_id,campaign_epoch,week_start) VALUES (?,1,?)`);
+  const insertPreviousWeekPoints = db.prepare(`INSERT INTO giveaway_point_entries
+    (report_id,user_id,report_type,points,campaign_epoch,week_start) VALUES (?,?,?,?,1,?)`);
+  for (let index = 0; index < 32; index += 1) {
     const reportType = index < 16 ? "call" : "bail";
-    insertReport.run(memberId, reportType, weekStart, `REPORT-${index + 1}`, "Одобренный отчёт");
+    const reportId = Number(insertReport.run(
+      memberId,
+      reportType,
+      previousEventDateText,
+      `REPORT-${index + 1}`,
+      "Одобренный отчёт",
+      index < 31 ? approvedAt : approvedBeforeCutoff
+    ).lastInsertRowid);
+    insertPreviousWeekEligibility.run(reportId, previousWeekStart);
+    insertPreviousWeekPoints.run(
+      reportId, memberId, reportType, reportType === "call" ? 1 : 2, previousWeekStart
+    );
   }
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const manager = await createClient(`http://127.0.0.1:${server.address().port}`);
@@ -1244,7 +1271,10 @@ test("giveaway leaderboard recovers approved reports added after the weekly back
       points: firstRead.data.standings[0].points
     }, { calls: 16, bails: 15, points: 46 });
     assert.equal((await manager("/api/giveaway")).data.totalPoints, 46);
-    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM giveaway_point_entries").get().count, 31);
+    assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM giveaway_point_entries
+      WHERE campaign_epoch = 2 AND week_start = ?`).get(weekStart).count, 31);
+    assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM giveaway_point_entries
+      WHERE campaign_epoch = 1 AND week_start = ?`).get(previousWeekStart).count, 1);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
