@@ -3378,7 +3378,7 @@ test("saving a member profile syncs the game name and static into a bounded Disc
   }
 });
 
-test("starting a giveaway week sends the previous top five to yyte by DM", async () => {
+test("a new week sends the previous standings to yyte and keeps them available to managers", async () => {
   const directMessages = [];
   const server = createPortalServer({
     dbPath: ":memory:",
@@ -3404,18 +3404,59 @@ test("starting a giveaway week sends the previous top five to yyte by DM", async
   addUser("giveaway-gka", "Глава", "ГКА");
   addUser("yyte", "Заместитель", "ЗГКА", "234567890123456789");
   const memberId = addUser("giveaway-member", "Портальный ник", "Адвокат");
+  const secondMemberId = addUser("giveaway-second", "Второй участник", "Адвокат");
   db.prepare("UPDATE users SET character_full_name = ?, passport_number = ? WHERE id = ?")
     .run("Игровое Имя", "54321", memberId);
-  awardGiveawayPoints(db, memberId, 7, "12345678901234567");
+  const weekParts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Europe/Moscow",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const weekPart = (type) => Number(weekParts.find((item) => item.type === type)?.value);
+  const previousWeekStartDate = new Date(Date.UTC(
+    weekPart("year"), weekPart("month") - 1, weekPart("day")
+  ));
+  previousWeekStartDate.setUTCDate(
+    previousWeekStartDate.getUTCDate() - ((previousWeekStartDate.getUTCDay() + 6) % 7) - 7
+  );
+  const previousWeekStart = previousWeekStartDate.toISOString().slice(0, 10);
+  db.prepare("UPDATE giveaway_state SET campaign_epoch = 2, prize_amount = 450000 WHERE id = 1").run();
+  db.prepare(`INSERT INTO giveaway_manual_point_entries
+    (user_id,points,campaign_epoch,week_start,awarded_by_discord_id)
+    VALUES (?,?,1,?,'12345678901234567')`).run(memberId, 3, previousWeekStart);
+  db.prepare(`INSERT INTO giveaway_lawsuit_point_entries
+    (user_id,points,campaign_epoch,week_start,awarded_by_discord_id)
+    VALUES (?,5,1,?,'12345678901234567')`).run(memberId, previousWeekStart);
+  db.prepare(`INSERT INTO giveaway_manual_point_entries
+    (user_id,points,campaign_epoch,week_start,awarded_by_discord_id)
+    VALUES (?,?,1,?,'12345678901234567')`).run(secondMemberId, 4, previousWeekStart);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const manager = await createClient(`http://127.0.0.1:${server.address().port}`);
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const manager = await createClient(baseUrl);
+  const member = await createClient(baseUrl);
 
   try {
     assert.equal((await manager("/api/auth/login", "POST", {
       username: "giveaway-gka", password
     })).status, 200);
+    assert.equal((await member("/api/auth/login", "POST", {
+      username: "giveaway-second", password
+    })).status, 200);
+    assert.equal((await member(`/api/giveaway/history?weekStart=${previousWeekStart}`)).status, 403);
+    const history = await manager(`/api/giveaway/history?weekStart=${previousWeekStart}`);
+    assert.equal(history.status, 200);
+    assert.equal(history.data.standings.length, 2);
+    assert.deepEqual(history.data.standings.slice(0, 2).map((item) => ({
+      name: item.characterName,
+      static: item.staticNumber,
+      points: item.points
+    })), [
+      { name: "Игровое Имя", static: "54321", points: 8 },
+      { name: "Второй участник", static: "", points: 4 }
+    ]);
     const result = await manager("/api/giveaway", "POST", {
-      action: "start", prizeAmount: 450000
+      action: "start", prizeAmount: 500000
     });
     assert.equal(result.status, 200);
     assert.deepEqual(result.data.discordWarnings, []);
@@ -3423,7 +3464,9 @@ test("starting a giveaway week sends the previous top five to yyte by DM", async
     assert.equal(directMessages.length, 2);
     assert.equal(JSON.parse(directMessages[0].body).recipient_id, "234567890123456789");
     const summary = JSON.parse(directMessages[1].body).content;
-    assert.match(summary, /1\. Игровое Имя · статик 54321 — 7 б\. — 300[\s\u00a0]000 \$/);
+    assert.match(summary, new RegExp(`неделю с ${previousWeekStart}`));
+    assert.match(summary, /1\. Игровое Имя · статик 54321 — 8 б\. — 450[\s\u00a0]000 \$/);
+    assert.match(summary, /2\. Второй участник · статик не указан — 4 б\. — 200[\s\u00a0]000 \$/);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

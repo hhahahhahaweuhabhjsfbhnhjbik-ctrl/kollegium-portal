@@ -2422,6 +2422,18 @@ function getGiveawayWeekWindow(now = new Date()) {
   };
 }
 
+function getPreviousGiveawayWeekWindow(now = new Date()) {
+  const currentWeek = getGiveawayWeekWindow(now);
+  const start = new Date(`${currentWeek.start}T00:00:00.000Z`);
+  start.setUTCDate(start.getUTCDate() - 7);
+  const end = new Date(start);
+  end.setUTCDate(end.getUTCDate() + 6);
+  return {
+    start: start.toISOString().slice(0, 10),
+    end: end.toISOString().slice(0, 10)
+  };
+}
+
 export function applyGiveawayCommand(db, action, discordUserId, prizeAmount) {
   if (!["on", "stop", "off", "reset", "done"].includes(action)) throw new Error("Команда конкурса не распознана.");
   const actorId = String(discordUserId || "");
@@ -2640,10 +2652,12 @@ function runGiveawayReportRecoveryMigration(db) {
   }
 }
 
-function getGiveawayLeaderboard(db) {
+function getGiveawayLeaderboard(db, week = getGiveawayWeekWindow(), campaignEpoch = null) {
   const state = db.prepare("SELECT enabled, campaign_epoch, prize_amount, finished, updated_at FROM giveaway_state WHERE id = 1").get();
-  const week = getGiveawayWeekWindow();
-  backfillCurrentWeekGiveawayReports(db, state, week);
+  const epoch = campaignEpoch ?? Number(state.campaign_epoch);
+  if (week.start === getGiveawayWeekWindow().start && epoch === Number(state.campaign_epoch)) {
+    backfillCurrentWeekGiveawayReports(db, state, week);
+  }
   const standings = db.prepare(`SELECT u.id AS user_id, u.display_name, u.role,
       COALESCE(SUM(p.points), 0) + COALESCE(m.manual_points, 0) + COALESCE(l.lawsuit_points, 0) AS points,
       COALESCE(SUM(CASE WHEN p.report_type = 'call' THEN 1 ELSE 0 END), 0) AS calls,
@@ -2667,8 +2681,7 @@ function getGiveawayLeaderboard(db) {
       OR COALESCE(m.manual_points, 0) > 0
       OR COALESCE(l.lawsuit_points, 0) > 0
     ORDER BY points DESC, calls DESC, bails DESC, u.display_name COLLATE NOCASE`)
-    .all(state.campaign_epoch, week.start, state.campaign_epoch, week.start,
-      state.campaign_epoch, week.start, citizenRole)
+    .all(epoch, week.start, epoch, week.start, epoch, week.start, citizenRole)
     .map((row, index) => ({
       rank: index + 1,
       userId: Number(row.user_id),
@@ -2694,8 +2707,20 @@ function getGiveawayLeaderboard(db) {
   };
 }
 
+function getGiveawayLeaderboardForWeek(db, week) {
+  const state = db.prepare("SELECT campaign_epoch FROM giveaway_state WHERE id = 1").get();
+  const epoch = db.prepare(`SELECT MAX(campaign_epoch) AS campaign_epoch FROM (
+    SELECT campaign_epoch FROM giveaway_point_entries WHERE week_start = ?
+    UNION ALL SELECT campaign_epoch FROM giveaway_manual_point_entries WHERE week_start = ?
+    UNION ALL SELECT campaign_epoch FROM giveaway_lawsuit_point_entries WHERE week_start = ?
+  )`).get(week.start, week.start, week.start).campaign_epoch;
+  return getGiveawayLeaderboard(db, week, epoch === null ? Number(state.campaign_epoch) : Number(epoch));
+}
+
 function formatWeeklyPrizeSummary(db) {
-  const { standings, weekStart, prize } = getGiveawayLeaderboard(db);
+  const currentWeek = getGiveawayLeaderboard(db);
+  const previousWeek = getGiveawayLeaderboardForWeek(db, getPreviousGiveawayWeekWindow());
+  const { standings, weekStart, prize } = currentWeek.standings.length ? currentWeek : previousWeek;
   const prizes = [prize, 200000, 150000, 150000, 100000];
   const prizeText = (amount) => Number(amount).toLocaleString("ru-RU");
   const lines = standings.slice(0, 5).map((item, index) => {
@@ -7905,6 +7930,34 @@ ${examples}
             ...getGiveawayLeaderboard(db),
             canManage: ["ГКА", "ЗГКА"].includes(user.role)
           });
+        }
+
+        if (pathname === "/api/giveaway/history" && req.method === "GET") {
+          if (!["ГКА", "ЗГКА"].includes(user.role)) {
+            throw new HttpError(403, "История премий доступна только ГКА и ЗГКА.");
+          }
+          const weekStart = String(requestUrl.searchParams.get("weekStart") || "");
+          const weekDate = new Date(`${weekStart}T12:00:00.000Z`);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart) ||
+              Number.isNaN(weekDate.getTime()) || getGiveawayWeekWindow(weekDate).start !== weekStart ||
+              weekStart >= getGiveawayWeekWindow().start) {
+            throw new HttpError(400, "Укажите понедельник завершённой недели в формате ГГГГ-ММ-ДД.");
+          }
+          const results = getGiveawayLeaderboardForWeek(db, {
+            start: weekStart,
+            end: new Date(new Date(`${weekStart}T00:00:00.000Z`).getTime() + 6 * 86400000)
+              .toISOString().slice(0, 10)
+          });
+          const standings = results.standings.map((item) => {
+            const member = db.prepare(`SELECT character_full_name, passport_number
+              FROM users WHERE id = ?`).get(item.userId);
+            return {
+              ...item,
+              characterName: member.character_full_name?.trim() || item.displayName,
+              staticNumber: member.passport_number?.trim() || ""
+            };
+          });
+          return sendJson(res, 200, { ...results, standings });
         }
 
         if (pathname === "/api/giveaway" && req.method === "POST") {
